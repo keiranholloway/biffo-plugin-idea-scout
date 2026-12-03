@@ -28,3 +28,9 @@ terraform.rc
 # Per-unit-of-work worktrees (AGENTS.md §1). Git-ignored so they are never
 # committed and never double-scanned by a linter or type-checker.
 .worktrees/
+
+# Coverage output (`pytest --cov`) and agent-run output. Generated, never committed.
+.coverage
+coverage.json
+coverage.xml
+builder-output.json
