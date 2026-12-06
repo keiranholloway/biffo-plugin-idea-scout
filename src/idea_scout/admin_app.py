@@ -61,13 +61,10 @@ from fastapi import Depends, FastAPI, HTTPException
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from idea_scout import fan_in_workflow, model_selection
+from idea_scout import model_selection, startup_reconcile
 from idea_scout.adapter import (
-    _MODEL_CATALOG,
-    _PLUGIN_CONFIG,
     CoreHttpError,
     CoreHttpGateway,
-    CoreNotFoundError,
 )
 from idea_scout.definitions import (
     CANDIDATE_WRITER_AGENT_NAME,
@@ -154,14 +151,8 @@ async def _seed_agent_config() -> None:
         created = sum(1 for r in result if r.get("created"))
         already_present = len(result) - created
         _LOGGER.info(f"Seeded {created} new agent config row(s); {already_present} already present")
-        # One model for every agent: seed the curated catalog, make sure a
-        # default exists, and rewrite every agent row to its effective model so
-        # none keeps a hand-entered value.
-        base = await model_selection.reconcile(_startup_backend(transport))
-        _LOGGER.info("Reconciled agent models to %s", base)
-        outcome = await fan_in_workflow.reconcile_workflow(transport.request)
-        _LOGGER.info("Fan-in workflow definition: %s", outcome)
-    except (CoreHttpError, model_selection.ModelSelectionError) as exc:
+        await startup_reconcile.reconcile_core_state(transport)
+    except CoreHttpError as exc:
         _LOGGER.exception(
             "Failed to seed agent config at startup. Core's response: %s. "
             "Agent runs will fail loudly when started until the rows exist.",
@@ -198,16 +189,6 @@ def _resolve_static_dir(plugins_root: str | None) -> Path:
     if plugins_root:
         return Path(plugins_root) / "idea-scout" / "web-admin" / "dist"
     return Path(__file__).resolve().parent.parent.parent / "web-admin" / "dist"
-
-
-def _startup_backend(transport: Any) -> model_selection.RequestBackend:
-    return model_selection.RequestBackend(
-        transport.request,
-        catalog_path=_MODEL_CATALOG,
-        agents_path=_PLUGIN_CONFIG,
-        seed_path=f"{_PLUGIN_CONFIG}/seed",
-        not_found=CoreNotFoundError,
-    )
 
 
 def _admin_backend(admin: ForwardedUser) -> model_selection.ModelBackend:

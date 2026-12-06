@@ -101,4 +101,39 @@ def test_it_offers_the_tool_extract_candidates_reads():
 
     assert config["output_tools"] == [candidates_tool_schema()]
     assert config["output_tools"][0]["function"]["name"] == CANDIDATES_TOOL_NAME
-    assert config["timeout_seconds"] == 240
+    assert config["timeout_seconds"] == 120
+
+
+def _run_main(monkeypatch, argv, request):
+    import sys
+
+    monkeypatch.setattr(sys, "argv", ["seed_fan_in_workflow", *argv])
+    monkeypatch.setenv("CORE_API_URL", "http://core")
+    monkeypatch.setenv("ADMIN_BEARER_TOKEN", "t")
+    monkeypatch.setattr(_seed, "_request", request)
+    return _seed.main()
+
+
+def _http_error(code: int):
+    import io
+    import urllib.error
+
+    return urllib.error.HTTPError("http://core", code, "Boom", {}, io.BytesIO(b"nope"))  # type: ignore[arg-type]
+
+
+def test_a_failing_workflow_listing_exits_nonzero_with_the_status(monkeypatch, capsys):
+    def request(method, url, token, body=None):
+        raise _http_error(500)
+
+    assert _run_main(monkeypatch, [], request) == 1
+    assert "Could not list workflows: 500" in capsys.readouterr().err
+
+
+def test_a_failing_workflow_write_exits_nonzero_with_the_status(monkeypatch, capsys):
+    def request(method, url, token, body=None):
+        if method == "GET":
+            return []
+        raise _http_error(403)
+
+    assert _run_main(monkeypatch, [], request) == 1
+    assert "Failed: 403" in capsys.readouterr().err
