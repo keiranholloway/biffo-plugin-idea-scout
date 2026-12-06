@@ -151,3 +151,31 @@ def test_both_ingress_apps_reconcile_core_state_at_startup(monkeypatch):
         monkeypatch.setattr(startup_reconcile, "reconcile_core_state", fake)
         asyncio.run(module._seed_agent_config())
         assert seen == ["T"], module.__name__
+
+
+def test_startup_reconcile_logs_and_continues_when_a_step_fails(monkeypatch, caplog):
+    """A model-selection failure must not stop the workflow step, and a workflow
+    failure must be logged rather than raised."""
+    from idea_scout import startup_reconcile
+    from idea_scout.adapter import CoreHttpError
+
+    calls: list[str] = []
+
+    async def bad_models(backend: object) -> str:
+        calls.append("models")
+        raise CoreHttpError("models down")
+
+    async def bad_workflow(request: object) -> str:
+        calls.append("workflow")
+        raise CoreHttpError("workflow down")
+
+    class _Transport:
+        request = None
+
+    monkeypatch.setattr(startup_reconcile.model_selection, "reconcile", bad_models)
+    monkeypatch.setattr(startup_reconcile.fan_in_workflow, "reconcile_workflow", bad_workflow)
+    asyncio.run(startup_reconcile.reconcile_core_state(_Transport()))
+
+    assert calls == ["models", "workflow"]
+    assert "Failed to reconcile agent models" in caplog.text
+    assert "Failed to reconcile the fan-in workflow" in caplog.text
