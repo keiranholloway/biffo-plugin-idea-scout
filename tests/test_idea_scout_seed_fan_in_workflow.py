@@ -101,4 +101,4 @@ def test_it_offers_the_tool_extract_candidates_reads():
 
     assert config["output_tools"] == [candidates_tool_schema()]
     assert config["output_tools"][0]["function"]["name"] == CANDIDATES_TOOL_NAME
-    assert config["timeout_seconds"] == 240
+    assert config["timeout_seconds"] == 120

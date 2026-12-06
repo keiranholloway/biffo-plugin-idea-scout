@@ -46,8 +46,7 @@ from idea_scout.definitions import (  # noqa: E402
     SYNTHESIS_MAX_TURNS,
     candidates_tool_schema,
 )
-
-SYNTHESIS_TIMEOUT_SECONDS = 240
+from idea_scout.fan_in_workflow import SYNTHESIS_TIMEOUT_SECONDS  # noqa: E402
 
 WORKFLOW_NAME = "Idea Scout — synthesise once research completes"
 

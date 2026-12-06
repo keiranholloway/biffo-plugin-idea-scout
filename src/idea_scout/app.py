@@ -28,6 +28,7 @@ from fastapi.requests import Request
 from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, Field
 
+from . import startup_reconcile
 from .adapter import CoreHttpError, CoreHttpGateway
 from .definitions import (
     MAX_CADENCE_DAYS,
@@ -104,6 +105,7 @@ async def _seed_agent_config() -> None:
         created = sum(1 for r in result if r.get("created"))
         already_present = len(result) - created
         _LOGGER.info(f"Seeded {created} new agent config row(s); {already_present} already present")
+        await startup_reconcile.reconcile_core_state(transport)
     except CoreHttpError as exc:
         _LOGGER.exception(
             "Failed to seed agent config at startup. Core's response: %s. "

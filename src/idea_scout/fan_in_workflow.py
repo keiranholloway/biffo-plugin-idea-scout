@@ -16,7 +16,9 @@ from idea_scout.definitions import (
     candidates_tool_schema,
 )
 
-SYNTHESIS_TIMEOUT_SECONDS = 240
+#: Ranking is one short call (<= MAX_CALL_OUTPUT_TOKENS of output); 120s keeps it
+#: far under the 80%-of-timeout bar and well below the old 240s hard stop.
+SYNTHESIS_TIMEOUT_SECONDS = 120
 
 WORKFLOW_NAME = "Idea Scout — synthesise once research completes"
 

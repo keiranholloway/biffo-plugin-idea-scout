@@ -124,3 +124,30 @@ def test_core_reporting_no_per_row_detail_is_seeded():
         return ["ok"]
 
     assert asyncio.run(fw.reconcile_workflow(non_dict)) == "seeded"
+
+
+def test_ranking_timeout_is_well_under_the_old_240s_hard_stop():
+    assert fw.definition()["action_config"]["timeout_seconds"] <= 150
+
+
+def test_both_ingress_apps_reconcile_core_state_at_startup(monkeypatch):
+    """Whichever app the host boots must reconcile the workflow and models."""
+    from idea_scout import admin_app, app, startup_reconcile
+
+    class _Gateway:
+        def __init__(self, *args: object, **kwargs: object) -> None: ...
+
+        async def seed_own_config(self, *, config: object) -> list[dict[str, bool]]:
+            return []
+
+    for module in (app, admin_app):
+        seen: list[object] = []
+
+        async def fake(transport: object, _seen: list[object] = seen) -> None:
+            _seen.append(transport)
+
+        monkeypatch.setattr(module, "CoreTransport", lambda **kwargs: "T")
+        monkeypatch.setattr(module, "CoreHttpGateway", _Gateway)
+        monkeypatch.setattr(startup_reconcile, "reconcile_core_state", fake)
+        asyncio.run(module._seed_agent_config())
+        assert seen == ["T"], module.__name__
