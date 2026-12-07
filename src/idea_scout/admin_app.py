@@ -150,7 +150,9 @@ async def _seed_agent_config() -> None:
         result = await gateway.seed_own_config(config=payload)
         created = sum(1 for r in result if r.get("created"))
         already_present = len(result) - created
-        _LOGGER.info(f"Seeded {created} new agent config row(s); {already_present} already present")
+        _LOGGER.warning(
+            f"Seeded {created} new agent config row(s); {already_present} already present"
+        )
         await startup_reconcile.reconcile_core_state(transport)
     except CoreHttpError as exc:
         _LOGGER.exception(
@@ -200,6 +202,21 @@ def _admin_backend(admin: ForwardedUser) -> model_selection.ModelBackend:
     )
 
 
+async def _refresh_ranking_definition() -> None:
+    """Re-derive the fan-in definition after a write to the synthesis row.
+
+    The definition may be overriding a stale row; without this the admin's write
+    would not reach the ranking run until the next cold start.
+    """
+    try:
+        await startup_reconcile.reconcile_fan_in(CoreTransport(founder_token=""))
+    except CoreHttpError as exc:
+        raise HTTPException(
+            status_code=502,
+            detail=f"Saved, but the ranking workflow was not refreshed; save again. {exc}",
+        ) from exc
+
+
 class ModelSelectionBody(BaseModel):
     model_id: str
 
@@ -221,6 +238,7 @@ async def set_model_selection(
         await model_selection.apply_selection(backend, body.model_id)
     except model_selection.ModelSelectionError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+    await _refresh_ranking_definition()
     return await model_selection.describe(backend)
 
 
@@ -263,7 +281,10 @@ async def update_chat_agent(
                     "derived from the single selected model; change it with PUT /model."
                 ),
             )
-    return await _core_request("PUT", f"{_CHAT_AGENTS_BASE}/{agent_key}", admin=admin, json=body)
+    saved = await _core_request("PUT", f"{_CHAT_AGENTS_BASE}/{agent_key}", admin=admin, json=body)
+    if agent_key == SYNTHESIS_AGENT_NAME:
+        await _refresh_ranking_definition()
+    return saved
 
 
 @app.delete("/chat-agents/{agent_key}", status_code=204)

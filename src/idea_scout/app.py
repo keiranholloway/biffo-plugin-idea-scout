@@ -104,7 +104,9 @@ async def _seed_agent_config() -> None:
         result = await gateway.seed_own_config(config=payload)
         created = sum(1 for r in result if r.get("created"))
         already_present = len(result) - created
-        _LOGGER.info(f"Seeded {created} new agent config row(s); {already_present} already present")
+        _LOGGER.warning(
+            f"Seeded {created} new agent config row(s); {already_present} already present"
+        )
         await startup_reconcile.reconcile_core_state(transport)
     except CoreHttpError as exc:
         _LOGGER.exception(
