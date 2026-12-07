@@ -248,6 +248,8 @@ async def reconcile(backend: ModelBackend) -> str:
 # ── HTTP binding ─────────────────────────────────────────────────────────────
 
 _WRITE_DROP = ("id", "created_at", "updated_at", "tenant_id")
+#: The largest page Core's generic list route returns.
+_CATALOG_PAGE = 200
 
 
 class RequestBackend:
@@ -257,9 +259,10 @@ class RequestBackend:
 
     - **admin** (``seed_path=None``): agent rows are the admin chat-agents list,
       absent rows are created with ``POST``; the caller's own token authorises.
-    - **startup** (``seed_path`` set): agent rows are read one role at a time and
-      absent ones go through the insert-if-absent seed route, as the plugin's
-      service principal.
+    - **startup** (``seed_path`` set): the plugin's service principal, no user
+      token. The catalog is read page by page; agent rows are read one role at a
+      time, absent ones go through the insert-if-absent seed route, and a change
+      sends only the changed field, without reading the row first.
     """
 
     def __init__(
@@ -279,7 +282,17 @@ class RequestBackend:
         self._rows: dict[str, dict[str, Any]] = {}
 
     async def list_catalog(self) -> list[dict[str, Any]]:
-        return list(await self._request("GET", self._catalog) or [])
+        if self._seed is None:
+            return list(await self._request("GET", self._catalog) or [])
+        # Core pages this list (50 by default); a row left off would look absent
+        # and be created again.
+        rows: list[dict[str, Any]] = []
+        while True:
+            params = {"limit": _CATALOG_PAGE, "offset": len(rows)}
+            page = list(await self._request("GET", self._catalog, params=params) or [])
+            rows.extend(page)
+            if len(page) < _CATALOG_PAGE:
+                return rows
 
     async def create_catalog(self, row: dict[str, Any]) -> None:
         await self._request("POST", self._catalog, json=row)
@@ -312,7 +325,6 @@ class RequestBackend:
         else:
             for payload in payloads:
                 await self._request("POST", self._agents, json=payload)
-        self._rows = {}
 
     async def get_agent_prompts(self) -> dict[str, str]:
         if not self._rows:
@@ -320,19 +332,22 @@ class RequestBackend:
         return {k: str(v["system_prompt"]) for k, v in self._rows.items() if v.get("system_prompt")}
 
     async def set_agent_prompt(self, agent_key: str, prompt: str) -> None:
-        row = self._rows.get(agent_key)
-        if row is None:
-            row = await self._request("GET", f"{self._agents}/{agent_key}") or {}
-        body = {k: v for k, v in row.items() if k not in _WRITE_DROP}
-        body.update({"agent_key": agent_key, "system_prompt": prompt})
-        await self._request("PUT", f"{self._agents}/{agent_key}", json=body)
-        self._rows[agent_key] = {**row, "system_prompt": prompt}
+        await self._set_agent_field(agent_key, "system_prompt", prompt)
 
     async def set_agent_model(self, agent_key: str, model: str) -> None:
+        await self._set_agent_field(agent_key, "model", model)
+
+    async def _set_agent_field(self, agent_key: str, field: str, value: str) -> None:
+        path = f"{self._agents}/{agent_key}"
+        if self._seed is not None:
+            # Core's own-row update works on an inactive row, which its GET
+            # reports as 404, and answers with the stored row.
+            self._rows[agent_key] = await self._request("PUT", path, json={field: value})
+            return
         row = self._rows.get(agent_key)
         if row is None:
-            row = await self._request("GET", f"{self._agents}/{agent_key}") or {}
+            row = await self._request("GET", path) or {}
         body = {k: v for k, v in row.items() if k not in _WRITE_DROP}
-        body.update({"agent_key": agent_key, "model": model})
-        await self._request("PUT", f"{self._agents}/{agent_key}", json=body)
-        self._rows[agent_key] = {**row, "model": model}
+        body.update({"agent_key": agent_key, field: value})
+        await self._request("PUT", path, json=body)
+        self._rows[agent_key] = {**row, field: value}

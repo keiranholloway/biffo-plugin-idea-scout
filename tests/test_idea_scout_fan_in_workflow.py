@@ -193,9 +193,9 @@ def test_startup_reconcile_logs_and_continues_when_a_step_fails(monkeypatch, cap
 
 
 class _DevCore:
-    """Core as dev serves a startup with no user token: the catalog is 401, the
-    agent row is readable but not writable, and the workflow seed upserts,
-    reporting only ``created``."""
+    """A Core where the model reconcile fails: the catalog is 401, the agent row
+    is readable but not writable, and the workflow seed upserts, reporting only
+    ``created``."""
 
     def __init__(self, row: dict[str, str], *, row_status: int = 200) -> None:
         self.row = row
@@ -204,7 +204,7 @@ class _DevCore:
             fw.DEFINITION_KEY: {"action_config": {"timeout_seconds": 240}}
         }
 
-    async def request(self, method: str, path: str, json: Any = None) -> Any:
+    async def request(self, method: str, path: str, json: Any = None, params: Any = None) -> Any:
         if path.endswith("idea_scout_model_catalog"):
             raise CoreHttpError(f"{method} {path} -> 401")
         if (method, path) == ("GET", f"/api/v1/internal/plugins/me/config/{SYNTHESIS_AGENT_NAME}"):
@@ -248,7 +248,7 @@ def test_ranking_runs_split_and_offline_when_the_stale_row_cannot_be_rewritten(c
     }
     assert not core.ranking_run()["model"].endswith(":online")
     # WARNING, because the deployed host drops INFO.
-    assert "Fan-in workflow definition idea-scout-fan-in: updated" in caplog.text
+    assert "Fan-in workflow definition: idea-scout-fan-in updated" in caplog.text
     assert "overriding the stored synthesis row's: instructions, model" in caplog.text
 
     before = dict(core.workflows)

@@ -72,6 +72,10 @@ _PLUGIN_CONFIG = f"{_ROOT}/plugins/me/config"
 _BUILD_TYPES = f"{_ROOT}/plugins/idea-scout/build-types"
 _BUSINESS_MODELS = f"{_ROOT}/plugins/idea-scout/business-models"
 _MODEL_CATALOG = f"{_ROOT}/plugins/idea-scout/idea_scout_model_catalog"
+# The same table with no user token, for the startup reconcile: Core serves it to
+# this plugin's service principal alone, for the operations the manifest's
+# ``plugin_service_access`` lists. ``_MODEL_CATALOG`` above is 401 without a user.
+_OWN_MODEL_CATALOG = f"{_ROOT}/plugins/me/tables/idea_scout_model_catalog"
 
 
 class CoreHttpError(Exception):

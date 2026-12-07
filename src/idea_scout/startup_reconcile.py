@@ -19,7 +19,7 @@ from typing import Any
 
 from . import fan_in_workflow, model_selection
 from .adapter import (
-    _MODEL_CATALOG,
+    _OWN_MODEL_CATALOG,
     _PLUGIN_CONFIG,
     CoreHttpError,
     CoreHttpGateway,
@@ -33,7 +33,7 @@ _LOGGER = logging.getLogger(__name__)
 def startup_backend(transport: Any) -> model_selection.RequestBackend:
     return model_selection.RequestBackend(
         transport.request,
-        catalog_path=_MODEL_CATALOG,
+        catalog_path=_OWN_MODEL_CATALOG,
         agents_path=_PLUGIN_CONFIG,
         seed_path=f"{_PLUGIN_CONFIG}/seed",
         not_found=CoreNotFoundError,
@@ -50,7 +50,7 @@ async def reconcile_fan_in(transport: Any) -> None:
     overrides = fan_in_workflow.stale_row_overrides(row)
     outcome = await fan_in_workflow.reconcile_workflow(transport.request, overrides)
     _LOGGER.warning(
-        "Fan-in workflow definition %s: %s (ranking timeout %ss; overriding the stored "
+        "Fan-in workflow definition: %s %s (ranking timeout %ss; overriding the stored "
         "synthesis row's: %s)",
         fan_in_workflow.DEFINITION_KEY,
         outcome,

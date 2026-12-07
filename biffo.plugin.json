@@ -9,7 +9,7 @@
     "product",
     "discovery"
   ],
-  "required_core_version": ">=0.127.0",
+  "required_core_version": ">=0.449.0",
   "core_capabilities": {
     "agent-run-request": "^1",
     "agent-run-read": "^1",
@@ -617,6 +617,13 @@
             "admin"
           ]
         }
+      },
+      "plugin_service_access": {
+        "operations": [
+          "list",
+          "create",
+          "update"
+        ]
       }
     }
   ],
