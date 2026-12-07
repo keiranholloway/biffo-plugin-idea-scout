@@ -460,3 +460,48 @@ async def test_a_prd_core_404s_reads_as_absent():
     got = await CoreHttpGateway(transport).get_prd(owner_sub="x", prd_id="p-missing")
 
     assert got is None
+
+
+async def test_an_idempotency_key_is_sent_only_when_given():
+    transport = FakeTransport({("POST", AGENT_RUNS): {"id": "agent-1"}})
+    gateway = CoreHttpGateway(transport)
+    request: dict = {
+        "agent_name": "a",
+        "definition": {},
+        "output_tool": {},
+        "input_payload": {},
+        "causation_id": "chain-1",
+    }
+
+    await gateway.request_agent_run(**request)
+    assert "idempotency_key" not in transport.last("POST", AGENT_RUNS)["json"]
+
+    await gateway.request_agent_run(**request, idempotency_key="key-1")
+    assert transport.last("POST", AGENT_RUNS)["json"]["idempotency_key"] == "key-1"
+
+
+async def test_candidates_stored_twice_by_overlapping_polls_are_read_once():
+    def row(cid: str, rank: int, created_at: str) -> dict:
+        return {
+            "id": cid,
+            "run_id": "run-1",
+            "rank": rank,
+            "title": f"Idea {rank}",
+            "pitch": "p",
+            "created_at": created_at,
+        }
+
+    transport = FakeTransport(
+        {
+            ("GET", CANDIDATES): [
+                row("a-later", 1, "2026-12-07T09:00:02Z"),
+                row("z-first", 1, "2026-12-07T09:00:00Z"),
+                row("second", 2, "2026-12-07T09:00:01Z"),
+                row("second-again", 2, "2026-12-07T09:00:03Z"),
+            ]
+        }
+    )
+
+    candidates = await CoreHttpGateway(transport).list_candidates(owner_sub="x", run_id="run-1")
+
+    assert [c.id for c in candidates] == ["z-first", "second"]

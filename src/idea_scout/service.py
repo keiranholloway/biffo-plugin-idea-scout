@@ -460,9 +460,9 @@ class IdeaScoutService:
 
     async def get_run(self, *, owner_sub: str, run_id: str) -> ScoutRun:
         """The run's current state, advancing the state machine if the agent runs
-        it is waiting on have finished. Safe to call repeatedly — each transition
-        is guarded by the stored status, so a second concurrent poll re-reads
-        rather than re-firing."""
+        it is waiting on have finished. Safe to call repeatedly. The stored status
+        does **not** guard concurrent polls — both can read it before either
+        writes — so every paid request made here carries an idempotency key."""
         run = await self._load_owned(owner_sub=owner_sub, run_id=run_id)
         if run.status == RESEARCHING:
             return await self._advance_research(run)
@@ -699,8 +699,10 @@ class IdeaScoutService:
         """Fan out one write-up run per shortlisted idea, then gather them.
 
         Each poll is idempotent: a write-up run that exists is read, one that
-        does not is requested. All requested in one pass, so they run in
-        parallel; the scout waits until every one is terminal. A failed or
+        does not is requested. Two overlapping polls can both find it missing,
+        so the request is keyed on the write-up's chain and Core returns the one
+        run to both. All requested in one pass, so they run in parallel; the
+        scout waits until every one is terminal. A failed or
         malformed write-up drops only that idea, and the failure is named.
         """
         views = []
@@ -733,6 +735,7 @@ class IdeaScoutService:
                     "findings": [e for e in research if e["findings"]],
                 },
                 causation_id=chain,
+                idempotency_key=f"idea-scout/writeup/{chain}",
             )
             requested = True
         if requested or any(not v.is_terminal for v in views):
@@ -942,6 +945,12 @@ class IdeaScoutService:
                 "previous_draft": prd.prd,
             },
             causation_id=str(uuid.uuid4()),
+            # Two overlapping requests both read the PRD before either marks it
+            # drafting. They share this key; a later draft does not, because the
+            # stored compile run or the turn count has moved on.
+            idempotency_key=(
+                f"idea-scout/prd-draft/{prd.id}/{prd.compile_run_id}/{prd.turn_count}"
+            ),
         )
         await self._core.update_prd(
             prd_id=prd.id, compile_run_id=compile_run_id, status="drafting", failure_reason=None

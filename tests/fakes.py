@@ -215,6 +215,8 @@ class FakeCoreGateway:
         #: Definitions passed to request_agent_run, in order — so a test can
         #: assert what the agents were actually briefed with.
         self.requested: list[dict[str, Any]] = []
+        #: idempotency key -> the run first created under it.
+        self.idempotent_runs: dict[str, str] = {}
         #: Agent run ids the fake should claim Core has never heard of.
         self.vanished_agent_runs: set[str] = set()
         #: Ideation content keyed by candidate id, as (owner_sub, payload) —
@@ -373,8 +375,14 @@ class FakeCoreGateway:
         output_tool: dict[str, Any],
         input_payload: dict[str, Any],
         causation_id: str,
+        idempotency_key: str | None = None,
     ) -> str:
+        # Core's create-or-get: a repeated key returns the first run.
+        if idempotency_key is not None and idempotency_key in self.idempotent_runs:
+            return self.idempotent_runs[idempotency_key]
         run = FakeAgentRun(self._id("agent"), agent_name)
+        if idempotency_key is not None:
+            self.idempotent_runs[idempotency_key] = run.id
         run.causation_id = causation_id
         self.agent_runs[run.id] = run
         self.requested.append(

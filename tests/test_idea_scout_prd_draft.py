@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from collections.abc import Iterator
 from typing import Any
@@ -304,3 +305,24 @@ def test_compile_input_is_size_bounded_for_a_full_size_dossier(client, core, ids
     assert len(payload["dossier"]) <= COMPILE_DOSSIER_MAX_CHARS
     assert core.candidates[0].title in payload["dossier"]
     assert all(len(m["content"]) <= COMPILE_MESSAGE_MAX_CHARS for m in payload["conversation"])
+
+
+async def test_overlapping_draft_requests_pay_for_one_writer_run(client, core, ids, monkeypatch):
+    _, pid = ids
+    request = core.request_agent_run
+
+    async def slow_request(**kwargs):
+        await asyncio.sleep(0.01)  # both calls have read the PRD as not drafting
+        return await request(**kwargs)
+
+    monkeypatch.setattr(core, "request_agent_run", slow_request)
+    svc = IdeaScoutService(core)
+
+    first, second = await asyncio.gather(
+        svc.draft_prd(owner_sub=OWNER, prd_id=pid),
+        svc.draft_prd(owner_sub=OWNER, prd_id=pid),
+    )
+
+    writers = [r for r in core.agent_runs.values() if r.agent_name == PRD_WRITER_AGENT_NAME]
+    assert len(writers) == 1
+    assert first.compile_run_id == second.compile_run_id == writers[0].id

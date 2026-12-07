@@ -18,6 +18,7 @@ import {
   type RunState,
 } from "./lib/api";
 import { getCurrentSession, getFreshIdToken } from "./lib/auth";
+import { pollSequentially } from "./lib/poll";
 import { startedAt } from "./lib/started-at";
 
 /** What triggered a `startRun` call, so the founder can be told why a scout
@@ -190,22 +191,23 @@ export default function App() {
   useEffect(() => {
     if (current == null || !current.in_flight) return;
     const runId = current.run_id;
-    const timer = setInterval(() => {
-      void api
-        .getCandidates(runId)
-        .then((response) => {
-          setCurrent(response);
-          setCandidates(response.candidates);
-          if (!response.in_flight) {
-            void api
-              .listRuns()
-              .then(setRuns)
-              .catch(() => undefined);
-          }
-        })
-        .catch((err: unknown) => setError(describe(err)));
-    }, POLL_MS);
-    return () => clearInterval(timer);
+    return pollSequentially(
+      () =>
+        api
+          .getCandidates(runId)
+          .then((response) => {
+            setCurrent(response);
+            setCandidates(response.candidates);
+            if (!response.in_flight) {
+              void api
+                .listRuns()
+                .then(setRuns)
+                .catch(() => undefined);
+            }
+          })
+          .catch((err: unknown) => setError(describe(err))),
+      POLL_MS,
+    );
   }, [current]);
 
   async function startRun(
@@ -411,6 +413,14 @@ export default function App() {
             {current.status === "failed" && (
               <p className="error" role="status">
                 {current.failure_reason ?? "This scout failed."}
+              </p>
+            )}
+
+            {/* A complete scout carries a reason only when some ideas were
+                left out; without it the shorter list is unexplained. */}
+            {current.status === "complete" && current.failure_reason != null && (
+              <p className="error" role="status">
+                {current.failure_reason}
               </p>
             )}
 

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 
 import type { Api, Candidate, PrdFull, PrdMessage, PrdState } from '../lib/api'
+import { pollSequentially } from '../lib/poll'
 import { ChatComposer } from './ChatComposer'
 import { PrdDraftPanel } from './PrdDraftPanel'
 
@@ -70,17 +71,18 @@ export function PrdView({
   // stopping once it is draft or failed.
   useEffect(() => {
     if (prdId == null || status !== 'drafting') return
-    const timer = setInterval(() => {
-      void api
-        .getPrd(prdId)
-        .then((row) => {
-          if (mounted.current) setFull(row)
-        })
-        .catch((err: unknown) => {
-          if (mounted.current) setError(describe(err))
-        })
-    }, PRD_POLL_MS)
-    return () => clearInterval(timer)
+    return pollSequentially(
+      () =>
+        api
+          .getPrd(prdId)
+          .then((row) => {
+            if (mounted.current) setFull(row)
+          })
+          .catch((err: unknown) => {
+            if (mounted.current) setError(describe(err))
+          }),
+      PRD_POLL_MS,
+    )
   }, [api, prdId, status])
 
   async function act(fn: () => Promise<PrdFull>) {

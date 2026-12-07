@@ -142,6 +142,7 @@ class CoreGateway(Protocol):
         output_tool: dict[str, Any],
         input_payload: dict[str, Any],
         causation_id: str,
+        idempotency_key: str | None = None,
     ) -> str:
         """Request one async agent run; returns its id.
 
