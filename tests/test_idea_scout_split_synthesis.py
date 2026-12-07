@@ -7,6 +7,7 @@ a realistic input size, and the failure of a single write-up.
 
 from __future__ import annotations
 
+import asyncio
 import json
 from typing import Any
 
@@ -300,3 +301,32 @@ async def test_a_legacy_full_set_call_with_invalid_candidates_fails_the_run():
 
     assert state.status == m.FAILED
     assert "nothing usable" in (state.failure_reason or "")
+
+
+async def test_overlapping_polls_request_each_write_up_once(monkeypatch):
+    """The founder UI, or a second tab, can poll again while the first fan-out
+    is still making Core calls."""
+    core = FakeCoreGateway()
+    find = core.find_chain_run
+
+    async def slow_find(**kwargs):
+        found = await find(**kwargs)
+        await asyncio.sleep(0.01)
+        return found
+
+    monkeypatch.setattr(core, "find_chain_run", slow_find)
+    svc = _service(core)
+    run = await svc.start_run(owner_sub=OWNER, build_type="micro-saas", complexity=3)
+    for rid in run.research_run_ids:
+        core.agent_runs[rid].complete(findings_message())
+    core.engine_fires_synthesis(run.id).complete(_ranking(8))
+    await svc.get_run(owner_sub=OWNER, run_id=run.id)  # -> synthesising
+
+    await asyncio.gather(
+        svc.get_run(owner_sub=OWNER, run_id=run.id),
+        svc.get_run(owner_sub=OWNER, run_id=run.id),
+    )
+
+    writers = _writer_runs(core)
+    assert len(writers) == 8
+    assert len({w.causation_id for w in writers}) == 8

@@ -402,6 +402,7 @@ class CoreHttpGateway:
         output_tool: dict[str, Any],
         input_payload: dict[str, Any],
         causation_id: str,
+        idempotency_key: str | None = None,
     ) -> str:
         # No thread_id: this run's whole context is input_payload. The output
         # tool rides on the definition snapshot as `output_tools`, which is what
@@ -410,17 +411,20 @@ class CoreHttpGateway:
         # causation_id is what makes the parallel research runs a *set*. Without
         # it each would be its own chain root and the engine's fan-in would
         # never recognise them as siblings.
+        #
+        # idempotency_key makes the create a create-or-get in Core: a second
+        # request with the same key returns the first run instead of paying for
+        # another.
         snapshot = {**definition, "output_tools": [output_tool]}
-        run = await self._t.request(
-            "POST",
-            _AGENT_RUNS,
-            json={
-                "agent_name": agent_name,
-                "definition_snapshot": snapshot,
-                "input_payload": input_payload,
-                "causation_id": causation_id,
-            },
-        )
+        body = {
+            "agent_name": agent_name,
+            "definition_snapshot": snapshot,
+            "input_payload": input_payload,
+            "causation_id": causation_id,
+        }
+        if idempotency_key is not None:
+            body["idempotency_key"] = idempotency_key
+        run = await self._t.request("POST", _AGENT_RUNS, json=body)
         return run["id"]
 
     async def find_chain_run(self, *, chain_id: str, agent_name: str) -> AgentRunView | None:
@@ -486,10 +490,13 @@ class CoreHttpGateway:
 
     async def list_candidates(self, *, owner_sub: str, run_id: str) -> list[Candidate]:
         rows = await self._t.request("GET", _CANDIDATES, params={"run_id": run_id})
-        return sorted(
-            (_candidate_from_row(row) for row in rows),
-            key=lambda c: c.rank,
-        )
+        # Two polls finishing a run at once each store its candidates, and the
+        # table has no unique key to stop the second. One row per rank, oldest
+        # first, so the ids a founder has already seen stay the ones shown.
+        by_rank: dict[int, Candidate] = {}
+        for row in sorted(rows, key=lambda r: (str(r.get("created_at") or ""), str(r["id"]))):
+            by_rank.setdefault(row["rank"], _candidate_from_row(row))
+        return [by_rank[rank] for rank in sorted(by_rank)]
 
     async def get_candidate(self, *, owner_sub: str, candidate_id: str) -> Candidate | None:
         # Core's owner-data read 404s on another owner's row, which is the
