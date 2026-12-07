@@ -12,6 +12,7 @@ from fastapi.testclient import TestClient
 
 from idea_scout import admin_app as admin_module
 from idea_scout import model_selection as ms
+from idea_scout.adapter import CoreHttpError
 from idea_scout.definitions import (
     AGENT_WEB_SEARCH,
     ALL_AGENT_NAMES,
@@ -119,6 +120,10 @@ def admin(monkeypatch):
         sub="adm", groups=["admin"], token="tok"
     )
     monkeypatch.setattr(admin_module, "_admin_backend", lambda _admin: backend)
+
+    async def no_refresh() -> None: ...
+
+    monkeypatch.setattr(admin_module, "_refresh_ranking_definition", no_refresh)
     yield TestClient(admin_module.app), backend
     admin_module.app.dependency_overrides.clear()
 
@@ -185,6 +190,43 @@ def test_put_chat_agent_with_a_different_model_is_422(admin, monkeypatch):
     assert ok.status_code == 200
     no_model = client.put(f"/chat-agents/{SYNTHESIS_AGENT_NAME}", json={"system_prompt": "p"})
     assert no_model.status_code == 200
+
+
+@pytest.mark.parametrize("failure", [None, "workflow down"])
+def test_writes_to_the_synthesis_row_refresh_the_ranking_definition(monkeypatch, failure):
+    refreshed: list[object] = []
+
+    async def reconcile_fan_in(transport: object) -> None:
+        refreshed.append(transport)
+        if failure:
+            raise CoreHttpError(failure)
+
+    async def fake_core(method, path, *, admin, json=None):
+        return {}
+
+    backend = FakeBackend([_row("c1", "a/one", default=True)])
+    monkeypatch.setattr(admin_module, "_admin_backend", lambda _admin: backend)
+    monkeypatch.setattr(admin_module, "_core_request", fake_core)
+    monkeypatch.setattr(admin_module, "CoreTransport", lambda **kwargs: "T")
+    monkeypatch.setattr(admin_module.startup_reconcile, "reconcile_fan_in", reconcile_fan_in)
+    monkeypatch.setitem(
+        admin_module.app.dependency_overrides,
+        admin_module.require_admin,
+        lambda: ForwardedUser(sub="adm", groups=["admin"], token="tok"),
+    )
+    client = TestClient(admin_module.app)
+
+    selected = client.put("/model", json={"model_id": "a/one"})
+    edited = client.put(f"/chat-agents/{SYNTHESIS_AGENT_NAME}", json={"system_prompt": "p"})
+    other = client.put(f"/chat-agents/{RESEARCH_AGENT_NAMES[0]}", json={"system_prompt": "p"})
+
+    assert refreshed == ["T", "T"]
+    expected = 502 if failure else 200
+    assert (selected.status_code, edited.status_code, other.status_code) == (
+        expected,
+        expected,
+        200,
+    )
 
 
 # ── startup ──────────────────────────────────────────────────────────────────
