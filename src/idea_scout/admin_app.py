@@ -112,10 +112,15 @@ async def _core_request(
     ``BIFFO_CORE_API_URL``.
     """
     url = f"{_CORE_API_URL.rstrip('/')}{path}"
-    async with httpx.AsyncClient(timeout=_CORE_TIMEOUT_SECONDS) as client:
-        resp = await client.request(
-            method, url, json=json, headers={"Authorization": f"Bearer {admin.token}"}
-        )
+    try:
+        async with httpx.AsyncClient(timeout=_CORE_TIMEOUT_SECONDS) as client:
+            resp = await client.request(
+                method, url, json=json, headers={"Authorization": f"Bearer {admin.token}"}
+            )
+    except httpx.RequestError as exc:
+        raise HTTPException(
+            status_code=502, detail=f"{method} {path} -> {type(exc).__name__}: {exc}"
+        ) from exc
     if resp.status_code >= 400:
         # Carry Core's status AND body through. The panel renders the detail, and
         # a bare status is what made #69 unreadable: the UI could only say

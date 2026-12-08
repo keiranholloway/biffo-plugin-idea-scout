@@ -15,14 +15,16 @@ after signing and get it wrong. This file used to hand-roll that mechanism
 itself (a deliberate copy of the Ideation Engine's own copy, since the two
 plugins had no shared package); both are now consolidated onto the SDK class.
 What remains here is only this adapter's own vocabulary: mapping the SDK's
-``BiffoAPIError`` to this plugin's ``CoreNotFoundError``/``CoreHttpError``
-contract, which callers throughout ``adapter.py`` catch by type.
+``BiffoAPIError``, and httpx's ``RequestError`` (a timeout or refused connection,
+which the SDK lets through), to this plugin's
+``CoreNotFoundError``/``CoreHttpError`` contract, which callers catch by type.
 """
 
 from __future__ import annotations
 
 from typing import Any
 
+import httpx
 from biffo_plugin_sdk import BiffoAPIError, PrincipalCoreClient
 
 from .adapter import CoreHttpError, CoreNotFoundError
@@ -57,3 +59,6 @@ class CoreTransport(PrincipalCoreClient):
                 raise CoreNotFoundError(f"{method} {path} -> 404") from exc
             detail = str(exc.body if exc.body is not None else exc.detail)[:500]
             raise CoreHttpError(f"{method} {path} -> {exc.status_code}: {detail}") from exc
+        except httpx.RequestError as exc:
+            # The type name carries the diagnosis: a timeout's message can be empty.
+            raise CoreHttpError(f"{method} {path} -> {type(exc).__name__}: {exc}") from exc

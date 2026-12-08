@@ -23,6 +23,7 @@ from __future__ import annotations
 
 from typing import Any
 
+import httpx
 import pytest
 from biffo_plugin_sdk import BiffoAPIError
 
@@ -34,7 +35,7 @@ def _transport() -> CoreTransport:
     return CoreTransport(founder_token="founder-token-abc")
 
 
-def _stub_send(exc: BiffoAPIError):
+def _stub_send(exc: Exception):
     """A replacement for the inherited ``_send`` that always raises ``exc``,
     ignoring whatever it was called with."""
 
@@ -137,3 +138,22 @@ async def test_a_long_body_is_truncated_to_500_characters():
     detail_part = message.split(": ", 1)[1]
     assert len(detail_part) == 500
     assert detail_part == str(long_body)[:500]
+
+
+# ── No response at all -> CoreHttpError ─────────────────────────────────────
+
+
+@pytest.mark.parametrize("error", [httpx.ReadTimeout, httpx.ConnectError])
+async def test_a_network_error_maps_to_core_http_error(error):
+    transport = _transport()
+    exc = error("")
+    transport._send = _stub_send(exc)
+
+    with pytest.raises(CoreHttpError) as excinfo:
+        await transport.request("PUT", "/api/v1/internal/plugins/me/config/researcher")
+
+    assert not isinstance(excinfo.value, CoreNotFoundError)
+    assert excinfo.value.__cause__ is exc
+    assert str(excinfo.value).startswith(
+        f"PUT /api/v1/internal/plugins/me/config/researcher -> {error.__name__}"
+    )

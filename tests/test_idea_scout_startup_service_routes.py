@@ -54,7 +54,7 @@ class _Core:
     writes that altered something; ``requests`` records every request, ``seeded``
     every agent key sent to the seed route, and ``refused`` every rejected
     request. ``fail`` makes a ``(method, path)`` answer 500, optionally only when
-    the body carries a given field."""
+    the body carries a given field; ``time_out`` makes one raise ``ReadTimeout``."""
 
     def __init__(self, *, retired_rows: int = 0) -> None:
         table = _catalog_manifest()
@@ -65,6 +65,7 @@ class _Core:
         self.seeded: list[str] = []
         self.refused: list[tuple[str, str, int]] = []
         self.fail: dict[tuple[str, str], str | None] = {}
+        self.time_out: set[tuple[str, str]] = set()
 
         # Oldest first. Core lists newest first, so retired rows added after the
         # curated one push it off the first page.
@@ -115,6 +116,8 @@ class _Core:
         assert not request.headers.get("x-biffo-user-token"), "startup has no user"
         body = json.loads(request.content) if request.content else None
         self.requests.append((method, path))
+        if (method, path) in self.time_out:
+            raise httpx.ReadTimeout("", request=request)
         field = self.fail.get((method, path), "")
         if (method, path) in self.fail and (field is None or field in (body or {})):
             status, payload = 500, {"detail": "boom"}
@@ -377,3 +380,33 @@ def test_an_agent_step_failing_after_the_synthesis_row_uses_the_written_row(
     config = core.workflows[fw.DEFINITION_KEY]["action_config"]
     assert {"instructions", "model"} & set(config) == pinned
     assert config["timeout_seconds"] == fw.SYNTHESIS_TIMEOUT_SECONDS
+
+
+@pytest.mark.parametrize("module", [app, admin_app], ids=["user-app", "admin-app"])
+def test_a_timeout_during_startup_still_runs_the_remaining_steps(module, monkeypatch, caplog):
+    core = _Core()
+    core.time_out.add(("PUT", f"{_CONFIG}/{ALL_AGENT_NAMES[0]}"))
+
+    _start(module, core, monkeypatch)
+
+    assert "Failed to reconcile agent models" in caplog.text
+    assert "ReadTimeout" in caplog.text
+    # The missing-row seed fallback ran.
+    assert ALL_AGENT_NAMES[0] in core.agents
+    config = core.workflows[fw.DEFINITION_KEY]["action_config"]
+    assert config["timeout_seconds"] == fw.SYNTHESIS_TIMEOUT_SECONDS
+
+
+def test_startup_completes_when_every_step_times_out(monkeypatch, caplog):
+    core = _Core()
+    core.time_out |= {
+        ("GET", _CATALOG),
+        ("POST", f"{_CONFIG}/seed"),
+        ("GET", f"{_CONFIG}/{SYNTHESIS_AGENT_NAME}"),
+    }
+
+    _start(app, core, monkeypatch)
+
+    assert "Failed to reconcile agent models" in caplog.text
+    assert "Failed to seed agent config" in caplog.text
+    assert "Failed to reconcile the fan-in workflow" in caplog.text
