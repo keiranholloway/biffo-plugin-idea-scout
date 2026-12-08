@@ -51,14 +51,20 @@ def _catalog_manifest() -> dict[str, Any]:
 
 class _Core:
     """Core's state and the service-principal routes over it. ``changes`` counts
-    writes that altered something; ``refused`` records every rejected request."""
+    writes that altered something; ``requests`` records every request, ``seeded``
+    every agent key sent to the seed route, and ``refused`` every rejected
+    request. ``fail`` makes a ``(method, path)`` answer 500, optionally only when
+    the body carries a given field."""
 
     def __init__(self, *, retired_rows: int = 0) -> None:
         table = _catalog_manifest()
         self.granted = set(table.get("plugin_service_access", {}).get("operations", []))
         self.columns = {c["name"] for c in table["columns"]}
         self.changes = 0
+        self.requests: list[tuple[str, str]] = []
+        self.seeded: list[str] = []
         self.refused: list[tuple[str, str, int]] = []
+        self.fail: dict[tuple[str, str], str | None] = {}
 
         # Oldest first. Core lists newest first, so retired rows added after the
         # curated one push it off the first page.
@@ -97,6 +103,9 @@ class _Core:
         self.catalog.append(row)
         return row
 
+    def agent_reads(self) -> list[str]:
+        return [p for m, p in self.requests if m == "GET" and p.startswith(f"{_CONFIG}/")]
+
     def snapshot(self) -> tuple[Any, ...]:
         return copy.deepcopy((self.catalog, self.agents, self.workflows))
 
@@ -105,9 +114,16 @@ class _Core:
         assert request.headers["authorization"].startswith("AWS4-HMAC-SHA256 ")
         assert not request.headers.get("x-biffo-user-token"), "startup has no user"
         body = json.loads(request.content) if request.content else None
-        status, payload = self._route(method, path, dict(request.url.params), body)
-        # An absent agent row is a normal 404 on the by-role GET.
-        if status >= 400 and not (status == 404 and method == "GET"):
+        self.requests.append((method, path))
+        field = self.fail.get((method, path), "")
+        if (method, path) in self.fail and (field is None or field in (body or {})):
+            status, payload = 500, {"detail": "boom"}
+        else:
+            status, payload = self._route(method, path, dict(request.url.params), body)
+        # An absent agent row is a normal 404 on the by-role PUT.
+        if status >= 400 and not (
+            status == 404 and method == "PUT" and path.startswith(f"{_CONFIG}/")
+        ):
             self.refused.append((method, path, status))
         return httpx.Response(status, json=payload)
 
@@ -166,6 +182,7 @@ class _Core:
 
     def _seed(self, definitions: list[dict[str, Any]]) -> tuple[int, Any]:
         results = []
+        self.seeded.extend(d["agent_key"] for d in definitions)
         for d in definitions:
             created = d["agent_key"] not in self.agents
             if created:
@@ -225,6 +242,9 @@ def test_startup_with_no_user_brings_stale_state_current_and_is_then_a_noop(
 
     assert core.refused == []
     assert "Failed to" not in caplog.text
+    assert core.agent_reads() == []
+    # Only the missing row goes to the seed route; the inactive one does not.
+    assert core.seeded == [ALL_AGENT_NAMES[0]]
 
     # Catalog: every curated model once, the legacy row off, one default.
     ids = [r["model_id"] for r in core.catalog]
@@ -253,11 +273,14 @@ def test_startup_with_no_user_brings_stale_state_current_and_is_then_a_noop(
     assert any(m.startswith("Fan-in workflow definition: ") for m in recorded)
 
     before, changes = core.snapshot(), core.changes
+    core.seeded.clear()
     caplog.clear()
     with caplog.at_level(logging.WARNING):
         _start(module, core, monkeypatch)
 
     assert core.refused == []
+    assert core.agent_reads() == []
+    assert core.seeded == []
     assert (core.snapshot(), core.changes) == (before, changes)
     assert reconciled in caplog.text
     assert "Fan-in workflow definition: " in caplog.text
@@ -272,6 +295,10 @@ def test_an_inactive_synthesis_row_still_has_its_stale_prompt_replaced(monkeypat
     row = core.agents[SYNTHESIS_AGENT_NAME]
     assert row["system_prompt"] == DEFAULT_INSTRUCTIONS[SYNTHESIS_AGENT_NAME]
     assert row["active"] is False
+    assert row["model"] == effective_model(DEFAULT_SELECTED_MODEL, SYNTHESIS_AGENT_NAME)
+    assert core.agent_reads() == []
+    assert SYNTHESIS_AGENT_NAME not in core.seeded
+    assert core.workflows == {fw.DEFINITION_KEY: fw.definition()}
     assert core.refused == []
     assert "Failed to" not in caplog.text
 
@@ -290,3 +317,63 @@ def test_a_current_synthesis_row_with_a_stale_prompt_is_repaired_when_others_are
         core.agents[SYNTHESIS_AGENT_NAME]["system_prompt"]
         == DEFAULT_INSTRUCTIONS[SYNTHESIS_AGENT_NAME]
     )
+
+
+def test_a_missing_synthesis_row_is_seeded_and_used_for_the_definition(monkeypatch, caplog):
+    core = _Core()
+    del core.agents[SYNTHESIS_AGENT_NAME]
+
+    _start(app, core, monkeypatch)
+
+    assert core.seeded == [ALL_AGENT_NAMES[0], SYNTHESIS_AGENT_NAME]
+    assert core.agents[SYNTHESIS_AGENT_NAME]["model"] == effective_model(
+        DEFAULT_SELECTED_MODEL, SYNTHESIS_AGENT_NAME
+    )
+    assert core.agent_reads() == []
+    assert core.workflows == {fw.DEFINITION_KEY: fw.definition()}
+    assert "Failed to" not in caplog.text
+
+
+@pytest.mark.parametrize("module", [app, admin_app], ids=["user-app", "admin-app"])
+def test_an_agent_step_failing_before_the_synthesis_row_reads_it_for_the_definition(
+    module, monkeypatch, caplog
+):
+    core = _Core()
+    core.fail[("GET", _CATALOG)] = None
+
+    _start(module, core, monkeypatch)
+
+    assert "Failed to reconcile agent models" in caplog.text
+    assert core.agent_reads() == [f"{_CONFIG}/{SYNTHESIS_AGENT_NAME}"]
+    # The unrepaired row is overridden by the definition.
+    assert core.workflows == {
+        fw.DEFINITION_KEY: fw.definition(fw.stale_row_overrides(core.agents[SYNTHESIS_AGENT_NAME]))
+    }
+    assert "instructions" in core.workflows[fw.DEFINITION_KEY]["action_config"]
+    # A run cannot start without its row, so the missing one is still seeded.
+    assert ALL_AGENT_NAMES[0] in core.agents
+
+
+@pytest.mark.parametrize(
+    ("failing_agent", "failing_field", "pinned"),
+    [
+        (PRD_WRITER_AGENT_NAME, "model", set()),
+        (SYNTHESIS_AGENT_NAME, "system_prompt", {"instructions"}),
+    ],
+    ids=["later-agent", "prompt-repair"],
+)
+def test_an_agent_step_failing_after_the_synthesis_row_uses_the_written_row(
+    failing_agent, failing_field, pinned, monkeypatch, caplog
+):
+    """The row is inactive, so reading it back would find nothing to override."""
+    core = _Core()
+    core.agents[SYNTHESIS_AGENT_NAME]["active"] = False
+    core.fail[("PUT", f"{_CONFIG}/{failing_agent}")] = failing_field
+
+    _start(app, core, monkeypatch)
+
+    assert "Failed to reconcile agent models" in caplog.text
+    assert core.agent_reads() == []
+    config = core.workflows[fw.DEFINITION_KEY]["action_config"]
+    assert {"instructions", "model"} & set(config) == pinned
+    assert config["timeout_seconds"] == fw.SYNTHESIS_TIMEOUT_SECONDS

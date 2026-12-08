@@ -19,6 +19,7 @@ from idea_scout.definitions import (
     CURATED_MODELS,
     DEFAULT_INSTRUCTIONS,
     DEFAULT_SELECTED_MODEL,
+    LEGACY_SYNTHESIS_PROMPT_MARKER,
     RESEARCH_AGENT_NAMES,
     SYNTHESIS_AGENT_NAME,
     InvalidBaseModelError,
@@ -59,6 +60,16 @@ class FakeBackend:
     async def set_agent_model(self, agent_key, model):
         self.writes.append(("set", agent_key, model))
         self.agents[agent_key] = model
+
+    async def write_agent(self, agent_key, fields):
+        """The startup write: no row, no write; unchanged values are not recorded."""
+        if agent_key not in self.agents:
+            return None
+        if "model" in fields and fields["model"] != self.agents[agent_key]:
+            await self.set_agent_model(agent_key, fields["model"])
+        if "system_prompt" in fields:
+            await self.set_agent_prompt(agent_key, fields["system_prompt"])
+        return {"model": self.agents[agent_key], "system_prompt": self.prompts.get(agent_key)}
 
     async def get_agent_prompts(self) -> dict[str, str]:
         return dict(self.prompts)
@@ -284,21 +295,73 @@ def test_effective_for_agent_is_none_for_an_unknown_agent():
     assert asyncio.run(ms.effective_for_agent(backend, RESEARCH_AGENT_NAMES[0])) == "a/one:online"
 
 
-def test_request_backend_skips_agent_rows_the_seed_route_reports_missing():
+def test_request_backend_writes_without_reading_and_reports_a_missing_row_as_none():
     class MissingError(Exception):
         pass
 
     present = ALL_AGENT_NAMES[0]
+    sent: list[tuple[str, str, Any]] = []
 
-    async def request(method, path, **_kw):
+    async def request(method, path, json=None):
+        sent.append((method, path, json))
         if path.endswith(f"/{present}"):
-            return {"model": "m"}
+            return {"model": "m", "active": False}
         raise MissingError
 
     backend = ms.RequestBackend(
         request, catalog_path="/c", agents_path="/a", seed_path="/s", not_found=MissingError
     )
-    assert asyncio.run(backend.get_agent_models()) == {present: "m"}
+    assert asyncio.run(backend.write_agent(present, {"model": "m"})) == {
+        "model": "m",
+        "active": False,
+    }
+    assert asyncio.run(backend.write_agent("absent", {"model": "m"})) is None
+    assert backend.written_row(present) == {"model": "m", "active": False}
+    assert backend.written_row("absent") is None
+    assert sent == [
+        ("PUT", f"/a/{present}", {"model": "m"}),
+        ("PUT", "/a/absent", {"model": "m"}),
+    ]
+
+
+def test_the_admin_request_backend_still_writes_whole_rows_from_the_list_it_read():
+    sent: list[tuple[str, str, Any]] = []
+    row = {
+        "id": "a1",
+        "agent_key": SYNTHESIS_AGENT_NAME,
+        "model": "old/one",
+        "system_prompt": f"each {LEGACY_SYNTHESIS_PROMPT_MARKER}",
+        "active": False,
+    }
+
+    async def request(method, path, json=None):
+        sent.append((method, path, json))
+        if (method, path) == ("GET", "/c"):
+            return [_row("c1", "a/one", default=True)]
+        if (method, path) == ("GET", "/a"):
+            return [dict(row)]
+        return {}
+
+    backend = ms.RequestBackend(request, catalog_path="/c", agents_path="/a")
+    asyncio.run(ms.apply_selection(backend, "a/one"))
+
+    whole = {k: v for k, v in row.items() if k != "id"} | {"model": "a/one"}
+    path = f"/a/{SYNTHESIS_AGENT_NAME}"
+    assert [body for method, p, body in sent if (method, p) == ("PUT", path)] == [
+        whole,
+        whole | {"system_prompt": DEFAULT_INSTRUCTIONS[SYNTHESIS_AGENT_NAME]},
+    ]
+    assert ("GET", path, None) not in sent
+
+
+def test_reconcile_gives_up_on_a_row_still_missing_after_seeding():
+    class _SeedDoesNothing(FakeBackend):
+        async def seed_agents(self, payloads):
+            return None
+
+    backend = _SeedDoesNothing([_row("c1", "a/one", default=True)])
+    with pytest.raises(ms.ModelSelectionError, match="still missing"):
+        asyncio.run(ms.reconcile(backend))
 
 
 # ── stale stored synthesis prompt ────────────────────────────────────────────

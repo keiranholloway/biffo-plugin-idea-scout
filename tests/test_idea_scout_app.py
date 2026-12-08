@@ -438,6 +438,7 @@ def test_a_failed_startup_seed_logs_cores_actual_response(monkeypatch):
     path, status and body; the log must surface them and claim nothing else.
     """
     from idea_scout import app as app_module
+    from idea_scout import startup_reconcile
     from idea_scout.adapter import CoreHttpError
 
     detail = (
@@ -447,13 +448,10 @@ def test_a_failed_startup_seed_logs_cores_actual_response(monkeypatch):
     )
 
     class _Exploding:
-        def __init__(self, *args: object, **kwargs: object) -> None: ...
-
-        async def seed_own_config(self, *, config: object) -> object:
+        async def request(self, method: str, path: str, **_kwargs: object) -> object:
             raise CoreHttpError(detail)
 
-    monkeypatch.setattr(app_module, "CoreTransport", lambda **kwargs: object())
-    monkeypatch.setattr(app_module, "CoreHttpGateway", _Exploding)
+    monkeypatch.setattr(app_module, "CoreTransport", lambda **kwargs: _Exploding())
 
     # Capture from the module's OWN logger rather than through `caplog`, which
     # depends on propagation reaching the root handler. That holds here and does
@@ -475,14 +473,15 @@ def test_a_failed_startup_seed_logs_cores_actual_response(monkeypatch):
             records.append(record)
 
     handler = _Capture()
-    app_module._LOGGER.addHandler(handler)
-    previous_level = app_module._LOGGER.level
-    app_module._LOGGER.setLevel(logging.ERROR)
+    logger = startup_reconcile._LOGGER
+    logger.addHandler(handler)
+    previous_level = logger.level
+    logger.setLevel(logging.ERROR)
     try:
         asyncio.run(app_module._seed_agent_config())
     finally:
-        app_module._LOGGER.removeHandler(handler)
-        app_module._LOGGER.setLevel(previous_level)
+        logger.removeHandler(handler)
+        logger.setLevel(previous_level)
 
     logged = "\n".join(record.getMessage() for record in records)
     assert detail in logged, logged

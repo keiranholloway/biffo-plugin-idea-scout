@@ -50,7 +50,6 @@ static path is resolved from ``BIFFO_PLUGINS_ROOT`` rather than from
 
 from __future__ import annotations
 
-import logging
 import os
 from pathlib import Path
 from typing import Any
@@ -62,10 +61,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from idea_scout import model_selection, startup_reconcile
-from idea_scout.adapter import (
-    CoreHttpError,
-    CoreHttpGateway,
-)
+from idea_scout.adapter import CoreHttpError
 from idea_scout.definitions import (
     CANDIDATE_WRITER_AGENT_NAME,
     COMMUNITY_AGENT_NAME,
@@ -79,11 +75,8 @@ from idea_scout.definitions import (
     PRD_INTERVIEWER_AGENT_NAME,
     PRD_WRITER_AGENT_NAME,
     SYNTHESIS_AGENT_NAME,
-    seed_config_payloads,
 )
 from idea_scout.transport import CoreTransport
-
-_LOGGER = logging.getLogger(__name__)
 
 require_admin = require_group("admin")
 
@@ -133,33 +126,13 @@ async def _core_request(
 
 @app.on_event("startup")
 async def _seed_agent_config() -> None:
-    """Seed the agent config on startup, tolerating a failed seed.
+    """Bring Core's agent rows and fan-in workflow up to date.
 
-    Seeding guarantees rows exist so _resolve_agent can fail loudly on a missing
-    row rather than silently using the fallback. If the seed fails for any reason,
-    the app continues anyway — the absence will fail loudly when a founder tries
-    to run.
-
-    The log line reports Core's actual response rather than guessing at a cause;
-    see ``app.py``'s counterpart for what the guess cost (biffo-template#924).
+    Missing rows are seeded and existing ones written without being read; a failed
+    step is logged with Core's actual response and never stops the app starting.
+    See ``startup_reconcile``.
     """
-    try:
-        transport = CoreTransport(founder_token="")
-        gateway = CoreHttpGateway(transport)
-        payload = seed_config_payloads()
-        result = await gateway.seed_own_config(config=payload)
-        created = sum(1 for r in result if r.get("created"))
-        already_present = len(result) - created
-        _LOGGER.warning(
-            f"Seeded {created} new agent config row(s); {already_present} already present"
-        )
-        await startup_reconcile.reconcile_core_state(transport)
-    except CoreHttpError as exc:
-        _LOGGER.exception(
-            "Failed to seed agent config at startup. Core's response: %s. "
-            "Agent runs will fail loudly when started until the rows exist.",
-            exc,
-        )
+    await startup_reconcile.reconcile_core_state(CoreTransport(founder_token=""))
 
 
 def _resolve_static_dir(plugins_root: str | None) -> Path:

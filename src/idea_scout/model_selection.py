@@ -9,9 +9,12 @@ and PRD-writer runs read it directly; synthesis (Core's fan-in workflow) and the
 PRD interviewer (a Core chat turn) read their stored agent rows, so applying a
 selection also writes every agent's effective model into its row.
 
-This module is transport-agnostic: it talks to a :class:`ModelBackend`, which the
-admin app binds to the calling admin's token and the startup path binds to the
-plugin's service principal. Tests bind a fake that records the writes.
+This module is transport-agnostic: the admin routes talk to a
+:class:`ModelBackend` bound to the calling admin's token, and the startup path to
+a :class:`StartupBackend` bound to the plugin's service principal. Startup writes
+agent rows without reading them first, because Core's own-row read answers 404 for
+an inactive row while its write does not. Tests bind a fake that records the
+writes.
 """
 
 from __future__ import annotations
@@ -40,7 +43,7 @@ class ModelSelectionError(Exception):
     """The requested model cannot be selected (maps to HTTP 422)."""
 
 
-class ModelBackend(Protocol):
+class CatalogBackend(Protocol):
     async def list_catalog(self) -> list[dict[str, Any]]:
         """Every catalog row (active or not): id, model_id, label, active, is_default."""
         ...
@@ -48,6 +51,10 @@ class ModelBackend(Protocol):
     async def create_catalog(self, row: dict[str, Any]) -> None: ...
 
     async def update_catalog(self, row_id: str, fields: dict[str, Any]) -> None: ...
+
+
+class ModelBackend(CatalogBackend, Protocol):
+    """What the admin ``/model`` routes need."""
 
     async def get_agent_models(self) -> dict[str, str | None]:
         """``{agent_key: stored model}`` for the agent rows that exist."""
@@ -64,6 +71,18 @@ class ModelBackend(Protocol):
         ...
 
     async def set_agent_prompt(self, agent_key: str, prompt: str) -> None: ...
+
+
+class StartupBackend(CatalogBackend, Protocol):
+    """What the startup reconcile needs. It has no way to read an agent row."""
+
+    async def write_agent(self, agent_key: str, fields: dict[str, str]) -> dict[str, Any] | None:
+        """Update the row and return it as stored, or None if it does not exist."""
+        ...
+
+    async def seed_agents(self, payloads: list[dict[str, Any]]) -> None:
+        """Create the given agent rows where absent. Never overwrites."""
+        ...
 
 
 def _is_active(row: dict[str, Any]) -> bool:
@@ -97,7 +116,7 @@ def effective_models(base: str) -> dict[str, str]:
     return {name: effective_model(base, name) for name in ALL_AGENT_NAMES}
 
 
-async def seed_catalog(backend: ModelBackend) -> None:
+async def seed_catalog(backend: CatalogBackend) -> None:
     """Insert the curated list where absent; deactivate legacy ``:`` rows."""
     rows = await backend.list_catalog()
     have = {str(r.get("model_id")) for r in rows}
@@ -152,10 +171,36 @@ async def _refresh_stale_synthesis_prompt(backend: ModelBackend) -> None:
     put = getattr(backend, "set_agent_prompt", None)
     if get is None or put is None:
         return
-    prompt = (await get()).get(SYNTHESIS_AGENT_NAME)
-    if prompt is not None and LEGACY_SYNTHESIS_PROMPT_MARKER in prompt:
-        _LOGGER.warning("Replacing the stale full-candidate-set synthesis prompt")
+    if _is_stale_synthesis_prompt((await get()).get(SYNTHESIS_AGENT_NAME)):
         await put(SYNTHESIS_AGENT_NAME, DEFAULT_INSTRUCTIONS[SYNTHESIS_AGENT_NAME])
+
+
+def _is_stale_synthesis_prompt(prompt: str | None) -> bool:
+    stale = LEGACY_SYNTHESIS_PROMPT_MARKER in (prompt or "")
+    if stale:
+        _LOGGER.warning("Replacing the stale full-candidate-set synthesis prompt")
+    return stale
+
+
+async def _write_agents_at_startup(backend: StartupBackend, base: str) -> None:
+    """Write every agent's model without reading its row, seeding the missing ones.
+
+    The write's response is the stored row, so the stale-prompt check (see
+    :func:`_refresh_stale_synthesis_prompt`) reads the prompt from it.
+    """
+    wanted = effective_models(base)
+    for payload in seed_config_payloads():
+        name = payload["agent_key"]
+        fields = {"model": wanted[name]}
+        row = await backend.write_agent(name, fields)
+        if row is None:
+            _LOGGER.warning("Seeding the missing agent row %s", name)
+            await backend.seed_agents([{**payload, **fields}])
+            row = await backend.write_agent(name, fields)
+            if row is None:
+                raise ModelSelectionError(f"Agent row {name!r} is still missing after seeding.")
+        if name == SYNTHESIS_AGENT_NAME and _is_stale_synthesis_prompt(row.get("system_prompt")):
+            await backend.write_agent(name, {"system_prompt": DEFAULT_INSTRUCTIONS[name]})
 
 
 async def apply_selection(backend: ModelBackend, model_id: str) -> str:
@@ -176,7 +221,9 @@ async def apply_selection(backend: ModelBackend, model_id: str) -> str:
     return model_id
 
 
-async def _set_only_default(backend: ModelBackend, rows: list[dict[str, Any]], row_id: str) -> None:
+async def _set_only_default(
+    backend: CatalogBackend, rows: list[dict[str, Any]], row_id: str
+) -> None:
     for row in rows:
         if row.get("is_default") and str(row["id"]) != row_id:
             await backend.update_catalog(str(row["id"]), {"is_default": False})
@@ -222,7 +269,7 @@ async def effective_for_agent(backend: ModelBackend, agent_key: str) -> str | No
     return effective_model(selected_base_model(rows), agent_key)
 
 
-async def reconcile(backend: ModelBackend) -> str:
+async def reconcile(backend: StartupBackend) -> str:
     """Startup: seed the catalog, ensure a default exists, rewrite agent rows."""
     await seed_catalog(backend)
     rows = await backend.list_catalog()
@@ -241,7 +288,7 @@ async def reconcile(backend: ModelBackend) -> str:
         extras = [r for r in selectable(rows) if r.get("is_default") and r["id"] != row["id"]]
         for extra in extras:
             await backend.update_catalog(str(extra["id"]), {"is_default": False})
-    await _write_agents(backend, base)
+    await _write_agents_at_startup(backend, base)
     return base
 
 
@@ -253,16 +300,18 @@ _CATALOG_PAGE = 200
 
 
 class RequestBackend:
-    """A :class:`ModelBackend` over a ``request(method, path, json=...)`` callable.
+    """A backend over a ``request(method, path, json=...)`` callable.
 
     Two shapes share it:
 
-    - **admin** (``seed_path=None``): agent rows are the admin chat-agents list,
-      absent rows are created with ``POST``; the caller's own token authorises.
-    - **startup** (``seed_path`` set): the plugin's service principal, no user
-      token. The catalog is read page by page; agent rows are read one role at a
-      time, absent ones go through the insert-if-absent seed route, and a change
-      sends only the changed field, without reading the row first.
+    - **admin** (``seed_path=None``, a :class:`ModelBackend`): agent rows are the
+      admin chat-agents list, absent rows are created with ``POST``; the caller's
+      own token authorises.
+    - **startup** (``seed_path`` set, a :class:`StartupBackend`): the plugin's
+      service principal, no user token. The catalog is read page by page; agent
+      rows are never read: a write sends only the changed field and keeps the row
+      Core answers with, and absent rows go through the insert-if-absent seed
+      route.
     """
 
     def __init__(
@@ -305,19 +354,24 @@ class RequestBackend:
 
     async def get_agent_models(self) -> dict[str, str | None]:
         found: dict[str, dict[str, Any]] = {}
-        if self._seed is None:
-            for row in await self._request("GET", self._agents) or []:
-                found[str(row.get("agent_key"))] = row
-        else:
-            for name in ALL_AGENT_NAMES:
-                try:
-                    row = await self._request("GET", f"{self._agents}/{name}")
-                except self._not_found:
-                    continue
-                if row:
-                    found[name] = {"agent_key": name, **row}
+        for row in await self._request("GET", self._agents) or []:
+            found[str(row.get("agent_key"))] = row
         self._rows = found
         return {k: v.get("model") for k, v in found.items()}
+
+    async def write_agent(self, agent_key: str, fields: dict[str, str]) -> dict[str, Any] | None:
+        # Core's own-row update works on an inactive row, which its GET reports
+        # as 404, and answers with the stored row. Its 404 means no row at all.
+        try:
+            row = await self._request("PUT", f"{self._agents}/{agent_key}", json=fields)
+        except self._not_found:
+            return None
+        self._rows[agent_key] = row
+        return row
+
+    def written_row(self, agent_key: str) -> dict[str, Any] | None:
+        """The row as Core last returned it from a write, or None."""
+        return self._rows.get(agent_key)
 
     async def seed_agents(self, payloads: list[dict[str, Any]]) -> None:
         if self._seed is not None:
@@ -339,11 +393,6 @@ class RequestBackend:
 
     async def _set_agent_field(self, agent_key: str, field: str, value: str) -> None:
         path = f"{self._agents}/{agent_key}"
-        if self._seed is not None:
-            # Core's own-row update works on an inactive row, which its GET
-            # reports as 404, and answers with the stored row.
-            self._rows[agent_key] = await self._request("PUT", path, json={field: value})
-            return
         row = self._rows.get(agent_key)
         if row is None:
             row = await self._request("GET", path) or {}
