@@ -274,6 +274,27 @@ class TestChatAgentProxyForwardsAsTheCallingAdmin:
         assert "ReadTimeout" in str(excinfo.value.detail)
 
 
+@pytest.mark.parametrize("agent_key", ["..", ".", "a?b=1", "a#b", "%2e%2e", "a\n"])
+def test_an_agent_key_that_would_redirect_the_core_call_is_refused(agent_key, monkeypatch):
+    import asyncio
+
+    from fastapi import HTTPException
+
+    import idea_scout.admin_app as admin_app
+
+    async def _unexpected(_self, *_args, **_kwargs):  # pragma: no cover - must not run
+        raise AssertionError("Core must not be called")
+
+    monkeypatch.setattr(admin_app.httpx.AsyncClient, "request", _unexpected)
+
+    admin = ForwardedUser(sub="admin-sub", groups=["admin"], token="t")
+
+    with pytest.raises(HTTPException) as excinfo:
+        asyncio.run(admin_app.get_chat_agent(agent_key, admin=admin))
+
+    assert excinfo.value.status_code == 422
+
+
 def test_the_history_route_is_proxied_too():
     """#69 proxied CRUD and stopped, so history 404'd from the panel's own base.
 

@@ -51,6 +51,7 @@ static path is resolved from ``BIFFO_PLUGINS_ROOT`` rather than from
 from __future__ import annotations
 
 import os
+import re
 from pathlib import Path
 from typing import Any
 
@@ -94,6 +95,12 @@ _CATALOG_BASE = f"/api/v1/plugins/{_PLUGIN_NAME}/idea_scout_model_catalog"
 #: (biffo-template#652/#724).
 _CORE_TIMEOUT_SECONDS = 30.0
 
+#: The paths this app may ask Core for. Part of a path is a caller's
+#: ``agent_key``, so no segment may start with a dot (``..`` would climb to
+#: another Core route) or carry ``?``, ``#`` or ``%``. The router already keeps
+#: ``/`` out of a key.
+_CORE_PATH = re.compile(r"(?:/[A-Za-z0-9_-][A-Za-z0-9_.-]*)+")
+
 app = FastAPI(title="Idea Scout Admin", docs_url=None, redoc_url=None)
 
 
@@ -111,6 +118,8 @@ async def _core_request(
     path that cost biffo-template#652 — the URL is Core's own, taken from
     ``BIFFO_CORE_API_URL``.
     """
+    if not _CORE_PATH.fullmatch(path):
+        raise HTTPException(status_code=422, detail="Invalid agent key.")
     url = f"{_CORE_API_URL.rstrip('/')}{path}"
     try:
         async with httpx.AsyncClient(timeout=_CORE_TIMEOUT_SECONDS) as client:
