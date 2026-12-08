@@ -95,11 +95,12 @@ _CATALOG_BASE = f"/api/v1/plugins/{_PLUGIN_NAME}/idea_scout_model_catalog"
 #: (biffo-template#652/#724).
 _CORE_TIMEOUT_SECONDS = 30.0
 
-#: The paths this app may ask Core for. Part of a path is a caller's
-#: ``agent_key``, so no segment may start with a dot (``..`` would climb to
-#: another Core route) or carry ``?``, ``#`` or ``%``. The router already keeps
-#: ``/`` out of a key.
-_CORE_PATH = re.compile(r"(?:/[A-Za-z0-9_-][A-Za-z0-9_.-]*)+")
+#: The characters a path this app asks Core for may contain. Part of a path is a
+#: caller's ``agent_key``, so ``?``, ``#`` and ``%`` are refused; ``_core_request``
+#: also refuses a segment that starts with a dot (``..`` would climb to another
+#: Core route). The router already keeps ``/`` out of a key. One character class
+#: and one quantifier on purpose: nothing in it can backtrack polynomially.
+_CORE_PATH = re.compile(r"[A-Za-z0-9_./-]+")
 
 app = FastAPI(title="Idea Scout Admin", docs_url=None, redoc_url=None)
 
@@ -118,7 +119,13 @@ async def _core_request(
     path that cost biffo-template#652 — the URL is Core's own, taken from
     ``BIFFO_CORE_API_URL``.
     """
-    if not _CORE_PATH.fullmatch(path):
+    if (
+        not _CORE_PATH.fullmatch(path)
+        or not path.startswith("/")
+        or path.endswith("/")
+        or "//" in path
+        or "/." in path
+    ):
         raise HTTPException(status_code=422, detail="Invalid agent key.")
     url = f"{_CORE_API_URL.rstrip('/')}{path}"
     try:
