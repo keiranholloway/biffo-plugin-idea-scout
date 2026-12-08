@@ -276,18 +276,16 @@ def test_a_failed_startup_seed_logs_cores_actual_response(monkeypatch):
     import logging
 
     from idea_scout import admin_app as admin_module
+    from idea_scout import startup_reconcile
     from idea_scout.adapter import CoreHttpError
 
     detail = "POST /api/v1/internal/plugins/me/config/seed -> 500: uq_plugin_chat_agent_key"
 
     class _Exploding:
-        def __init__(self, *args: object, **kwargs: object) -> None: ...
-
-        async def seed_own_config(self, *, config: object) -> object:
+        async def request(self, method: str, path: str, **_kwargs: object) -> object:
             raise CoreHttpError(detail)
 
-    monkeypatch.setattr(admin_module, "CoreTransport", lambda **kwargs: object())
-    monkeypatch.setattr(admin_module, "CoreHttpGateway", _Exploding)
+    monkeypatch.setattr(admin_module, "CoreTransport", lambda **kwargs: _Exploding())
 
     # Capture from the module's OWN logger rather than through `caplog`, which
     # depends on propagation reaching the root handler. That holds here and does
@@ -309,14 +307,15 @@ def test_a_failed_startup_seed_logs_cores_actual_response(monkeypatch):
             records.append(record)
 
     handler = _Capture()
-    admin_module._LOGGER.addHandler(handler)
-    previous_level = admin_module._LOGGER.level
-    admin_module._LOGGER.setLevel(logging.ERROR)
+    logger = startup_reconcile._LOGGER
+    logger.addHandler(handler)
+    previous_level = logger.level
+    logger.setLevel(logging.ERROR)
     try:
         asyncio.run(admin_module._seed_agent_config())
     finally:
-        admin_module._LOGGER.removeHandler(handler)
-        admin_module._LOGGER.setLevel(previous_level)
+        logger.removeHandler(handler)
+        logger.setLevel(previous_level)
 
     logged = "\n".join(record.getMessage() for record in records)
     assert detail in logged, logged

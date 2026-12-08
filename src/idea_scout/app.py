@@ -19,7 +19,6 @@ why the sidebar's ``GET /runs`` deliberately does not advance anything.
 
 from __future__ import annotations
 
-import logging
 from typing import Any
 
 from biffo_plugin_sdk import ForwardedUser, require_group
@@ -29,7 +28,7 @@ from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, Field
 
 from . import startup_reconcile
-from .adapter import CoreHttpError, CoreHttpGateway
+from .adapter import CoreHttpGateway
 from .definitions import (
     MAX_CADENCE_DAYS,
     MAX_COMPLEXITY,
@@ -38,7 +37,6 @@ from .definitions import (
     PRD_MAX_TURNS,
     PREFERENCES,
     complexity_label,
-    seed_config_payloads,
 )
 from .models import IN_FLIGHT_STATUSES
 from .service import (
@@ -66,8 +64,6 @@ from .transport import CoreTransport
 #: The verified user carries its raw token, forwarded to Core by the transport.
 require_founder = require_group("founder")
 
-_LOGGER = logging.getLogger(__name__)
-
 
 def get_service(founder: ForwardedUser = Depends(require_founder)) -> IdeaScoutService:
     """One :class:`IdeaScoutService` per request, bound to Core over a transport
@@ -83,37 +79,13 @@ app = FastAPI(title="Idea Scout", docs_url=None, redoc_url=None)
 
 @app.on_event("startup")
 async def _seed_agent_config() -> None:
-    """Seed the agent config on startup, tolerating a failed seed.
+    """Bring Core's agent rows and fan-in workflow up to date.
 
-    Seeding guarantees rows exist so _resolve_agent can fail loudly on a missing
-    row rather than silently using the fallback. If the seed fails for any reason,
-    the plugin continues anyway — the absence will fail loudly when a founder
-    tries to run.
-
-    **The log line must not name a cause it has not established.** It used to say
-    "Core may be unavailable", and on 2026-07-31 that was read as the diagnosis:
-    Core was up and had answered, with a 500 from its own unique constraint
-    (biffo-template#924). The speculation cost the first theory. ``CoreHttpError``
-    already carries the method, path, status and response body — report those and
-    let them say what happened.
+    Missing rows are seeded and existing ones written without being read; a failed
+    step is logged with Core's actual response and never stops the app starting.
+    See ``startup_reconcile``.
     """
-    try:
-        transport = CoreTransport(founder_token="")
-        gateway = CoreHttpGateway(transport)
-        payload = seed_config_payloads()
-        result = await gateway.seed_own_config(config=payload)
-        created = sum(1 for r in result if r.get("created"))
-        already_present = len(result) - created
-        _LOGGER.warning(
-            f"Seeded {created} new agent config row(s); {already_present} already present"
-        )
-        await startup_reconcile.reconcile_core_state(transport)
-    except CoreHttpError as exc:
-        _LOGGER.exception(
-            "Failed to seed agent config at startup. Core's response: %s. "
-            "Agent runs will fail loudly when started until the rows exist.",
-            exc,
-        )
+    await startup_reconcile.reconcile_core_state(CoreTransport(founder_token=""))
 
 
 # Orchestration errors -> HTTP. Registered once for the base class; the map keys

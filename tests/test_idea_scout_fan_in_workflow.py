@@ -76,23 +76,18 @@ class _Backend:
             if str(r["id"]) == row_id:
                 r.update(fields)
 
-    async def get_agent_models(self) -> dict[str, str | None]:
-        return dict(self.agents)
-
     async def seed_agents(self, payloads):
         for p in payloads:
             self.writes += 1
             self.agents[p["agent_key"]] = p["model"]
 
-    async def set_agent_model(self, agent_key, model):
-        self.writes += 1
-        self.agents[agent_key] = model
-
-    async def get_agent_prompts(self):
-        return {}
-
-    async def set_agent_prompt(self, agent_key, prompt):
-        self.writes += 1
+    async def write_agent(self, agent_key, fields):
+        if agent_key not in self.agents:
+            return None
+        if self.agents[agent_key] != fields.get("model", self.agents[agent_key]):
+            self.writes += 1
+            self.agents[agent_key] = fields["model"]
+        return {"model": self.agents[agent_key]}
 
 
 def test_stale_definition_and_kimi_online_row_end_current_and_second_run_is_a_noop():
@@ -144,12 +139,6 @@ def test_both_ingress_apps_reconcile_core_state_at_startup(monkeypatch):
     """Whichever app the host boots must reconcile the workflow and models."""
     from idea_scout import admin_app, app, startup_reconcile
 
-    class _Gateway:
-        def __init__(self, *args: object, **kwargs: object) -> None: ...
-
-        async def seed_own_config(self, *, config: object) -> list[dict[str, bool]]:
-            return []
-
     for module in (app, admin_app):
         seen: list[object] = []
 
@@ -157,7 +146,6 @@ def test_both_ingress_apps_reconcile_core_state_at_startup(monkeypatch):
             _seen.append(transport)
 
         monkeypatch.setattr(module, "CoreTransport", lambda **kwargs: "T")
-        monkeypatch.setattr(module, "CoreHttpGateway", _Gateway)
         monkeypatch.setattr(startup_reconcile, "reconcile_core_state", fake)
         asyncio.run(module._seed_agent_config())
         assert seen == ["T"], module.__name__
@@ -194,8 +182,8 @@ def test_startup_reconcile_logs_and_continues_when_a_step_fails(monkeypatch, cap
 
 class _DevCore:
     """A Core where the model reconcile fails: the catalog is 401, the agent row
-    is readable but not writable, and the workflow seed upserts, reporting only
-    ``created``."""
+    is readable but not writable (the seed finds it present), and the workflow
+    seed upserts, reporting only ``created``."""
 
     def __init__(self, row: dict[str, str], *, row_status: int = 200) -> None:
         self.row = row
@@ -211,6 +199,8 @@ class _DevCore:
             if self.row_status != 200:
                 raise CoreHttpError(f"{method} {path} -> {self.row_status}")
             return dict(self.row)
+        if (method, path) == ("POST", "/api/v1/internal/plugins/me/config/seed"):
+            return [{"role": d["role"], "created": False} for d in json]
         assert (method, path) == ("POST", fw.WORKFLOWS_PATH)
         out = []
         for d in json:
