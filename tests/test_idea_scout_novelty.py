@@ -24,9 +24,18 @@ from test_idea_scout_service import _BUILD_TYPE, OTHER, OWNER, _past_run, _seed_
 
 from idea_scout import models as m
 from idea_scout.models import Candidate
-from idea_scout.novelty import score_novelty
+from idea_scout.novelty import RunNovelty, _similarity, score_novelty
 
 # ── Pure scoring tests ───────────────────────────────────────────────────────
+
+
+def test_similarity_with_an_empty_text_is_zero() -> None:
+    assert _similarity("", "anything at all") == 0.0
+    assert _similarity("anything at all", "") == 0.0
+
+
+def test_run_with_no_candidates_scores_fully_novel() -> None:
+    assert RunNovelty(candidates=()).novelty_score == 1.0
 
 
 def test_a_founders_first_run_has_nothing_to_repeat_so_everything_is_novel():
