@@ -79,7 +79,8 @@ _OWN_MODEL_CATALOG = f"{_ROOT}/plugins/me/tables/idea_scout_model_catalog"
 
 
 class CoreHttpError(Exception):
-    """A Core call failed (non-2xx other than the not-found the adapter handles)."""
+    """A Core call failed: no response, or a non-2xx other than the not-found the
+    adapter handles."""
 
 
 class CoreNotFoundError(CoreHttpError):
@@ -90,7 +91,7 @@ class Transport(Protocol):
     """The one network boundary. An implementation SigV4-signs the request as the
     plugin's service principal and forwards the founder's Cognito token; it returns
     the parsed JSON body on 2xx, raises :class:`CoreNotFoundError` on 404, and
-    :class:`CoreHttpError` on any other non-2xx."""
+    :class:`CoreHttpError` on any other non-2xx or a network failure."""
 
     async def request(
         self,

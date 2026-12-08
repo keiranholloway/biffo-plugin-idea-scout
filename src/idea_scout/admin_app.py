@@ -51,6 +51,7 @@ static path is resolved from ``BIFFO_PLUGINS_ROOT`` rather than from
 from __future__ import annotations
 
 import os
+import re
 from pathlib import Path
 from typing import Any
 
@@ -94,6 +95,13 @@ _CATALOG_BASE = f"/api/v1/plugins/{_PLUGIN_NAME}/idea_scout_model_catalog"
 #: (biffo-template#652/#724).
 _CORE_TIMEOUT_SECONDS = 30.0
 
+#: The characters a path this app asks Core for may contain. Part of a path is a
+#: caller's ``agent_key``, so ``?``, ``#`` and ``%`` are refused; ``_core_request``
+#: also refuses a segment that starts with a dot (``..`` would climb to another
+#: Core route). The router already keeps ``/`` out of a key. One character class
+#: and one quantifier on purpose: nothing in it can backtrack polynomially.
+_CORE_PATH = re.compile(r"[A-Za-z0-9_./-]+")
+
 app = FastAPI(title="Idea Scout Admin", docs_url=None, redoc_url=None)
 
 
@@ -111,11 +119,24 @@ async def _core_request(
     path that cost biffo-template#652 — the URL is Core's own, taken from
     ``BIFFO_CORE_API_URL``.
     """
+    if (
+        not _CORE_PATH.fullmatch(path)
+        or not path.startswith("/")
+        or path.endswith("/")
+        or "//" in path
+        or "/." in path
+    ):
+        raise HTTPException(status_code=422, detail="Invalid agent key.")
     url = f"{_CORE_API_URL.rstrip('/')}{path}"
-    async with httpx.AsyncClient(timeout=_CORE_TIMEOUT_SECONDS) as client:
-        resp = await client.request(
-            method, url, json=json, headers={"Authorization": f"Bearer {admin.token}"}
-        )
+    try:
+        async with httpx.AsyncClient(timeout=_CORE_TIMEOUT_SECONDS) as client:
+            resp = await client.request(
+                method, url, json=json, headers={"Authorization": f"Bearer {admin.token}"}
+            )
+    except httpx.RequestError as exc:
+        raise HTTPException(
+            status_code=502, detail=f"{method} {path} -> {type(exc).__name__}: {exc}"
+        ) from exc
     if resp.status_code >= 400:
         # Carry Core's status AND body through. The panel renders the detail, and
         # a bare status is what made #69 unreadable: the UI could only say

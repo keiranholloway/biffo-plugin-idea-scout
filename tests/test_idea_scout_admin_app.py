@@ -10,6 +10,7 @@ which nothing calls and nothing could (#69). Relative paths are the only ones a
 mounted app can honour, so these assert relative paths.
 """
 
+import pytest
 from biffo_plugin_sdk import ForwardedUser
 from fastapi.testclient import TestClient
 
@@ -249,6 +250,49 @@ class TestChatAgentProxyForwardsAsTheCallingAdmin:
             assert "Administrator access required" in str(exc.detail)
         else:  # pragma: no cover - the point of the test
             raise AssertionError("Core's 403 must reach the panel, not be swallowed")
+
+    def test_a_network_error_is_a_502_naming_it(self, monkeypatch):
+        import asyncio
+
+        import httpx
+        from fastapi import HTTPException
+
+        import idea_scout.admin_app as admin_app
+
+        async def _time_out(_self, *_args, **_kwargs):
+            raise httpx.ReadTimeout("")
+
+        monkeypatch.setattr(admin_app.httpx.AsyncClient, "request", _time_out)
+        monkeypatch.setattr(admin_app, "_CORE_API_URL", "https://core.example.invalid")
+
+        admin = ForwardedUser(sub="admin-sub", groups=["admin"], token="t")
+
+        with pytest.raises(HTTPException) as excinfo:
+            asyncio.run(admin_app.list_chat_agents(admin=admin))
+
+        assert excinfo.value.status_code == 502
+        assert "ReadTimeout" in str(excinfo.value.detail)
+
+
+@pytest.mark.parametrize("agent_key", ["..", ".", "a?b=1", "a#b", "%2e%2e", "a\n"])
+def test_an_agent_key_that_would_redirect_the_core_call_is_refused(agent_key, monkeypatch):
+    import asyncio
+
+    from fastapi import HTTPException
+
+    import idea_scout.admin_app as admin_app
+
+    async def _unexpected(_self, *_args, **_kwargs):  # pragma: no cover - must not run
+        raise AssertionError("Core must not be called")
+
+    monkeypatch.setattr(admin_app.httpx.AsyncClient, "request", _unexpected)
+
+    admin = ForwardedUser(sub="admin-sub", groups=["admin"], token="t")
+
+    with pytest.raises(HTTPException) as excinfo:
+        asyncio.run(admin_app.get_chat_agent(agent_key, admin=admin))
+
+    assert excinfo.value.status_code == 422
 
 
 def test_the_history_route_is_proxied_too():
