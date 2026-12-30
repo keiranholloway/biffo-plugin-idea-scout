@@ -21,6 +21,9 @@
     "thread-messages-read": "^1"
   },
   "chat_agents_dynamic": true,
+  "reconcile": {
+    "status_url": "https://dev.biffo.io/api/v1/plugins/idea-scout/reconcile-status"
+  },
   "user_ingress": {
     "required_group": "founder",
     "app": "idea_scout.app:app"
@@ -737,6 +740,6 @@
   "event_subscriptions": [],
   "ui_components": [],
   "dependencies": {
-    "biffo-plugin-sdk": "^1.1"
+    "biffo-plugin-sdk": "^1.10"
   }
 }

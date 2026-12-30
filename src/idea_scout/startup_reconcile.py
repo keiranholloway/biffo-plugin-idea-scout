@@ -11,6 +11,9 @@ fan-in definition (and its short ranking timeout) from being reconciled.
 Agent rows are written without being read first, and the fan-in step reuses the
 synthesis row those writes returned (``model_selection.StartupBackend``).
 
+The plugin host is told the reconcile succeeded only when no step failed; it then
+serves the vendored sha on the manifest's ``reconcile.status_url``.
+
 Success is logged at WARNING on purpose: the deployed plugin host drops INFO, so
 an INFO line cannot confirm that the reconcile ran.
 """
@@ -19,6 +22,8 @@ from __future__ import annotations
 
 import logging
 from typing import Any
+
+from biffo_plugin_sdk.reconcile import report_reconciled
 
 from . import fan_in_workflow, model_selection
 from .adapter import (
@@ -82,19 +87,27 @@ async def _seed_absent_agent_rows(transport: Any) -> None:
 
 
 async def reconcile_core_state(transport: Any) -> None:
-    """Reconcile agent models, then the fan-in workflow; log each outcome."""
+    """Reconcile agent models, then the fan-in workflow; log each outcome.
+
+    Reports the reconcile to the host only if every step succeeded.
+    """
     backend = startup_backend(transport)
+    succeeded = True
     try:
         base = await model_selection.reconcile(backend)
         _LOGGER.warning("Reconciled agent models to %s", base)
     except (CoreHttpError, model_selection.ModelSelectionError) as exc:
+        succeeded = False
         _LOGGER.exception("Failed to reconcile agent models at startup. Core's response: %s", exc)
         await _seed_absent_agent_rows(transport)
     try:
         await reconcile_fan_in(transport, backend.written_row(SYNTHESIS_AGENT_NAME))
     except CoreHttpError as exc:
+        succeeded = False
         _LOGGER.exception(
             "Failed to reconcile the fan-in workflow at startup. Core's response: %s. "
             "Ranking may run on a stale definition until this succeeds.",
             exc,
         )
+    if succeeded:
+        report_reconciled()
