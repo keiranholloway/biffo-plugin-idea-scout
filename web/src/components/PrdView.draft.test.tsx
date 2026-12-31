@@ -11,6 +11,7 @@ const DOC = {
   summary: 'A summary body.',
   problem: 'A problem body.',
   goals: ['Goal one'],
+  core_concepts: [{ name: 'Reminder', description: 'A nudge' }],
   user_stories: [
     { id: 'US-01', title: 'Quote', as_a: 'broker', i_want: 'quotes', so_that: 'I win' },
   ],
@@ -90,13 +91,14 @@ describe('PRD draft panel', () => {
   it('draft: renders every section and offers Mark final, which calls finalise', async () => {
     mountWith([row('draft', { prd: DOC })])
     expect(await screen.findByText('A summary body.')).toBeInTheDocument()
-    for (const h of [
-      'Summary', 'Problem', 'Goals', 'Non-Goals', 'Personas', 'User Stories',
+    // Same headings, same order, as render_prd_markdown.
+    expect(screen.getAllByRole('heading', { level: 4 }).map((h) => h.textContent)).toEqual([
+      'Summary', 'Problem', 'Goals', 'Non-Goals', 'Personas', 'Core Concepts', 'User Stories',
       'Functional Requirements', 'UX Surfaces', 'Permissions', 'Data Model Alignment',
       'API Expectations', 'Events And Audit', 'Success Metrics', 'Edge Cases',
       'Open Questions', 'Sources',
     ])
-      expect(screen.getByRole('heading', { name: h })).toBeInTheDocument()
+    expect(screen.getByText('Reminder').closest('li')).toHaveTextContent('Reminder: A nudge')
     expect(screen.getByText(/US-01: Quote/)).toBeInTheDocument()
     expect(screen.getByText('FR-01')).toBeInTheDocument()
 
