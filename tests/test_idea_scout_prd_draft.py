@@ -32,6 +32,7 @@ HEADINGS = [
     "Goals",
     "Non-Goals",
     "Personas",
+    "Core Concepts",
     "User Stories",
     "Functional Requirements",
     "UX Surfaces",
@@ -137,6 +138,7 @@ def test_draft_requests_the_writer_run_and_goes_drafting(client, core, ids):
     assert body["compile_run_id"] == run.id
     req = core.requested[-1]
     assert req["agent_name"] == PRD_WRITER_AGENT_NAME
+    assert req["definition"]["timeout_seconds"] == 240
     assert req["output_tool"]["function"]["name"] == PRD_TOOL_NAME
     assert req["output_tool"]["function"]["parameters"] == ProductRequirements.model_json_schema()
     payload = req["input_payload"]

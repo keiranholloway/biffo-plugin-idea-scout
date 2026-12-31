@@ -945,6 +945,9 @@ CANDIDATE_WRITER_MAX_TURNS = 3
 
 # One turn to write the PRD, plus headroom for a retried tool call.
 PRD_WRITER_MAX_TURNS = 3
+# The agent runtime's ceiling. A run definition without it gets the runtime's
+# 120 s default, which a PRD compile overruns.
+PRD_WRITER_TIMEOUT_SECONDS = 240
 
 
 def research_definition(*, model: str, instructions: str) -> dict[str, Any]:
@@ -1009,6 +1012,7 @@ def prd_writer_definition(*, model: str, instructions: str) -> dict[str, Any]:
         "model": model,
         "tools": [],
         "max_turns": PRD_WRITER_MAX_TURNS,
+        "timeout_seconds": PRD_WRITER_TIMEOUT_SECONDS,
     }
 
 
