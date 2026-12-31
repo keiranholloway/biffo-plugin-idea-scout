@@ -135,6 +135,11 @@ def admin(monkeypatch):
     async def no_refresh() -> None: ...
 
     monkeypatch.setattr(admin_module, "_refresh_ranking_definition", no_refresh)
+
+    async def no_agent_runs(method, path, **_kwargs):
+        return []  # no scout is running
+
+    monkeypatch.setattr(admin_module, "_core_request", no_agent_runs)
     yield TestClient(admin_module.app), backend
     admin_module.app.dependency_overrides.clear()
 
@@ -212,7 +217,7 @@ def test_writes_to_the_synthesis_row_refresh_the_ranking_definition(monkeypatch,
         if failure:
             raise CoreHttpError(failure)
 
-    async def fake_core(method, path, *, admin, json=None):
+    async def fake_core(method, path, *, admin, json=None, params=None):
         return {}
 
     backend = FakeBackend([_row("c1", "a/one", default=True)])

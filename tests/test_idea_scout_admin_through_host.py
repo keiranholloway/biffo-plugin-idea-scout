@@ -16,12 +16,20 @@ from typing import Any
 import httpx
 import pytest
 from biffo_plugin_sdk import ForwardedUser
+from fastapi import HTTPException
 from plugin_host.app import build_plugin_host
 from plugin_host.mount import GateError
 
 from idea_scout import admin_app
 from idea_scout.adapter import CoreHttpError
-from idea_scout.definitions import ALL_AGENT_NAMES, CURATED_MODELS
+from idea_scout.definitions import (
+    ALL_AGENT_NAMES,
+    CANDIDATE_WRITER_AGENT_NAME,
+    CURATED_MODELS,
+    PRD_WRITER_AGENT_NAME,
+    RESEARCH_AGENT_NAMES,
+    SYNTHESIS_AGENT_NAME,
+)
 from idea_scout.manifest import MANIFEST_PATH
 
 _ROLES = {
@@ -69,6 +77,9 @@ async def _send_to_core(
 
 
 service_writes: list[tuple[str, str, Any]] = []
+#: The agent runs the fake Core holds, as its admin list returns them.
+agent_runs: list[dict[str, Any]] = []
+_AGENT_RUNS = "/api/v1/admin/agent-runs"
 
 
 @pytest.fixture
@@ -90,6 +101,7 @@ def host(tmp_path, monkeypatch) -> Any:
     monkeypatch.setattr(admin_app, "_refresh_ranking_definition", no_refresh)
 
     service_writes.clear()
+    agent_runs.clear()
 
     class ServiceTransport:
         """The plugin's own service principal, which has no user token."""
@@ -115,6 +127,16 @@ def host(tmp_path, monkeypatch) -> Any:
                 path.removeprefix(_PUBLIC),
                 content=request.content,
                 headers={"Authorization": request.headers["authorization"]},
+            )
+        if path == _AGENT_RUNS:
+            params = request.url.params
+            return httpx.Response(
+                200,
+                json=[
+                    r
+                    for r in agent_runs
+                    if r["agent_name"] == params["agent_name"] and r["status"] == params["status"]
+                ],
             )
         if request.method == "GET":
             return httpx.Response(200, json=[{"agent_key": n} for n in ALL_AGENT_NAMES])
@@ -143,6 +165,60 @@ async def test_an_admin_who_is_not_a_founder_can_read_and_set_the_model(host):
     model_id = got.json()["options"][-1]["model_id"]
     put = await _call(host, "PUT", "/admin/model", "admin-token", json={"model_id": model_id})
     assert put.status_code == 200, put.text
+
+
+async def _switch_model(host: Any) -> httpx.Response:
+    got = await _call(host, "GET", "/admin/model", "admin-token")
+    model_id = got.json()["options"][-1]["model_id"]
+    return await _call(host, "PUT", "/admin/model", "admin-token", json={"model_id": model_id})
+
+
+@pytest.mark.parametrize("status", ["pending", "running"])
+@pytest.mark.parametrize(
+    "agent_name",
+    [*RESEARCH_AGENT_NAMES, SYNTHESIS_AGENT_NAME, CANDIDATE_WRITER_AGENT_NAME],
+)
+async def test_the_model_cannot_be_changed_while_a_scout_is_running(host, agent_name, status):
+    agent_runs.append({"agent_name": agent_name, "status": status, "dry_run": False})
+
+    put = await _switch_model(host)
+
+    assert put.status_code == 409, put.text
+    assert "scout is in progress" in put.json()["detail"]
+    assert service_writes == []
+
+
+@pytest.mark.parametrize(
+    "run",
+    [
+        {"agent_name": SYNTHESIS_AGENT_NAME, "status": "completed", "dry_run": False},
+        {"agent_name": SYNTHESIS_AGENT_NAME, "status": "failed", "dry_run": False},
+        {"agent_name": SYNTHESIS_AGENT_NAME, "status": "running", "dry_run": True},
+        {"agent_name": PRD_WRITER_AGENT_NAME, "status": "running", "dry_run": False},
+    ],
+)
+async def test_only_a_running_scout_blocks_a_model_change(host, run):
+    agent_runs.append(run)
+
+    put = await _switch_model(host)
+
+    assert put.status_code == 200, put.text
+
+
+async def test_the_model_is_not_changed_when_the_runs_cannot_be_read(host, monkeypatch):
+    real = admin_app._core_request
+
+    async def failing(method: str, path: str, **kwargs: Any) -> Any:
+        if path == _AGENT_RUNS:
+            raise HTTPException(status_code=502, detail="agent runs unavailable")
+        return await real(method, path, **kwargs)
+
+    monkeypatch.setattr(admin_app, "_core_request", failing)
+
+    put = await _switch_model(host)
+
+    assert put.status_code == 502, put.text
+    assert service_writes == []
 
 
 @pytest.mark.parametrize("path", ["/build-types", "/business-models", "/idea_scout_model_catalog"])

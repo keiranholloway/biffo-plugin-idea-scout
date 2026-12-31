@@ -185,7 +185,7 @@ class TestChatAgentProxyForwardsAsTheCallingAdmin:
             async def __aexit__(self, *_exc):
                 return False
 
-            async def request(self, method, url, json=None, headers=None):
+            async def request(self, method, url, json=None, params=None, headers=None):
                 seen["method"] = method
                 seen["url"] = url
                 seen["headers"] = headers
