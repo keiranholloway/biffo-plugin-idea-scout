@@ -177,7 +177,7 @@ export function PrdView({
               <button
                 type="button"
                 onClick={() => void act(() => api.draftPrd(prd.id))}
-                disabled={acting || drafting}
+                disabled={busy || acting || drafting}
               >
                 {status === 'failed' ? 'Retry' : 'Update draft'}
               </button>
@@ -185,7 +185,7 @@ export function PrdView({
                 <button
                   type="button"
                   onClick={() => void act(() => api.finalisePrd(prd.id))}
-                  disabled={acting}
+                  disabled={busy || acting}
                 >
                   Mark final
                 </button>
@@ -220,7 +220,7 @@ export function PrdView({
             value={draft}
             onChange={setDraft}
             onSend={() => void send()}
-            busy={busy}
+            busy={busy || acting}
             capped={drafting || atCap}
           />
         </>
