@@ -54,6 +54,20 @@ export function PrdDraftPanel({ prd }: { prd: PrdDocument }) {
             ))
           : empty}
       </Section>
+      <Section title="Core Concepts">
+        {prd.core_concepts?.length ? (
+          <ul className="prd-list">
+            {prd.core_concepts.map((c, i) => (
+              <li key={i}>
+                <strong>{c.name}</strong>
+                {c.description ? `: ${c.description}` : ''}
+              </li>
+            ))}
+          </ul>
+        ) : (
+          empty
+        )}
+      </Section>
       <Section title="User Stories">
         {prd.user_stories?.length
           ? prd.user_stories.map((s) => (
