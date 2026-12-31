@@ -75,6 +75,7 @@ from idea_scout.definitions import (
     NARRATIVE_AGENT_NAME,
     PRD_INTERVIEWER_AGENT_NAME,
     PRD_WRITER_AGENT_NAME,
+    RESEARCH_AGENT_NAMES,
     SYNTHESIS_AGENT_NAME,
 )
 from idea_scout.transport import CoreTransport
@@ -87,6 +88,13 @@ _CHAT_AGENTS_BASE = f"/api/v1/admin/plugins/{_PLUGIN_NAME}/chat-agents"
 # Core's own mount of the manifest-declared catalog reads, reached server-side as
 # the calling admin (the same one-hop shape as the chat agents above).
 _CATALOG_BASE = f"/api/v1/plugins/{_PLUGIN_NAME}/idea_scout_model_catalog"
+# Core's admin-only list of every agent run in the tenant, whoever started it.
+_AGENT_RUNS_BASE = "/api/v1/admin/agent-runs"
+#: A scout's agents, in the order it runs them, so one that moves on to the next
+#: stage while these are being read is still seen.
+_SCOUT_AGENT_NAMES = (*RESEARCH_AGENT_NAMES, SYNTHESIS_AGENT_NAME, CANDIDATE_WRITER_AGENT_NAME)
+#: Core's non-terminal run statuses, also in the order a run passes through them.
+_ACTIVE_RUN_STATUSES = ("pending", "running")
 
 #: How long to wait on Core. Explicit, and matching ideation's equivalent: a bare
 #: ``httpx.AsyncClient()`` silently carries httpx's own 5s default that nobody
@@ -106,7 +114,12 @@ app = FastAPI(title="Idea Scout Admin", docs_url=None, redoc_url=None)
 
 
 async def _core_request(
-    method: str, path: str, *, admin: ForwardedUser, json: dict[str, Any] | None = None
+    method: str,
+    path: str,
+    *,
+    admin: ForwardedUser,
+    json: dict[str, Any] | None = None,
+    params: dict[str, str] | None = None,
 ) -> Any:
     """Forward one call to Core, authenticated as the calling admin.
 
@@ -131,7 +144,11 @@ async def _core_request(
     try:
         async with httpx.AsyncClient(timeout=_CORE_TIMEOUT_SECONDS) as client:
             resp = await client.request(
-                method, url, json=json, headers={"Authorization": f"Bearer {admin.token}"}
+                method,
+                url,
+                json=json,
+                params=params,
+                headers={"Authorization": f"Bearer {admin.token}"},
             )
     except httpx.RequestError as exc:
         raise HTTPException(
@@ -273,11 +290,43 @@ async def get_model_selection(admin: ForwardedUser = Depends(require_admin)) -> 
     return await model_selection.describe(_admin_backend(admin))
 
 
+async def _scout_in_progress(admin: ForwardedUser) -> bool:
+    """Whether any founder's scout has an agent run that has not finished.
+
+    Read from Core's agent runs, not the scout run rows: those are owner-scoped,
+    and only advance when their founder polls them, so an abandoned one would
+    block model changes for good. A failed read raises, so nothing is changed.
+    """
+    for agent_name in _SCOUT_AGENT_NAMES:
+        for run_status in _ACTIVE_RUN_STATUSES:
+            runs = await _core_request(
+                "GET",
+                _AGENT_RUNS_BASE,
+                admin=admin,
+                params={"agent_name": agent_name, "status": run_status},
+            )
+            if any(not run.get("dry_run") for run in runs):
+                return True
+    return False
+
+
 @app.put("/model")
 async def set_model_selection(
     body: ModelSelectionBody, admin: ForwardedUser = Depends(require_admin)
 ) -> Any:
-    """Make one active catalog model the model of every agent."""
+    """Make one active catalog model the model of every agent.
+
+    Refused while a scout is running: Core reads the synthesis model from the
+    stored row when research finishes, so a switch would mix models in one run.
+    """
+    if await _scout_in_progress(admin):
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                "A scout is in progress, so the model cannot be changed. "
+                "Try again when it finishes."
+            ),
+        )
     backend = _admin_backend(admin)
     try:
         await model_selection.apply_selection(backend, body.model_id)
