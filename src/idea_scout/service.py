@@ -152,6 +152,13 @@ class PrdStateError(IdeaScoutError):
         super().__init__(f"PRD {prd_id} is '{status}'; only a '{wanted}' PRD can do that.")
 
 
+class ModelChangedError(IdeaScoutError):
+    """The selected model changed while a scout was starting."""
+
+    def __init__(self) -> None:
+        super().__init__("The model was changed while the scout was starting. Try again.")
+
+
 class UnknownBuildTypeError(IdeaScoutError):
     """The requested build type isn't an active category."""
 
@@ -434,6 +441,10 @@ class IdeaScoutService:
 
         research_run_ids = []
         for agent_name in RESEARCH_AGENT_NAMES:
+            # ``PUT /model`` refuses once it can see a research run, but not before.
+            # Checked before the last request: an incomplete set is never ranked.
+            if agent_name == RESEARCH_AGENT_NAMES[-1] and await self.selected_model() != base_model:
+                raise ModelChangedError()
             instructions, model = await self._resolve_agent(agent_name, base_model)
             run_id = await self._core.request_agent_run(
                 agent_name=agent_name,

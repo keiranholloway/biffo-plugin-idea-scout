@@ -161,6 +161,26 @@ def test_put_model_sets_only_default_and_writes_all_agent_rows(admin):
     assert not any(a["drift"] for a in body["agents"])
 
 
+def test_a_scout_that_starts_while_the_model_is_written_undoes_the_change(admin, monkeypatch):
+    client, backend = admin
+    before = ms.selected_base_model(backend.catalog)
+
+    async def scout_appears_after_the_write(method, path, *, params, **_kwargs):
+        written = ms.selected_base_model(backend.catalog) != before
+        if written and params.get("status") == "pending":
+            return [{"id": "r1", "dry_run": False}]
+        return []
+
+    monkeypatch.setattr(admin_module, "_core_request", scout_appears_after_the_write)
+    target = "b/two" if before != "b/two" else "a/one"
+
+    response = client.put("/model", json={"model_id": target})
+
+    assert response.status_code == 409, response.text
+    assert ms.selected_base_model(backend.catalog) == before
+    assert backend.agents == ms.effective_models(before)
+
+
 @pytest.mark.parametrize("model_id", ["c/off", "nope/none", "b/two:online", "legacy/x:online"])
 def test_put_model_rejects_inactive_unknown_or_colon_ids_and_writes_nothing(admin, model_id):
     client, backend = admin

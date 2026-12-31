@@ -52,6 +52,7 @@ from __future__ import annotations
 
 import os
 import re
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -95,6 +96,12 @@ _AGENT_RUNS_BASE = "/api/v1/admin/agent-runs"
 _SCOUT_AGENT_NAMES = (*RESEARCH_AGENT_NAMES, SYNTHESIS_AGENT_NAME, CANDIDATE_WRITER_AGENT_NAME)
 #: Core's non-terminal run statuses, also in the order a run passes through them.
 _ACTIVE_RUN_STATUSES = ("pending", "running")
+_FINISHED_RUN_STATUSES = ("completed", "failed")
+#: How long finished research may wait for its ranking run before the scout is
+#: treated as abandoned, so that it cannot block model changes for good.
+_RANKING_GRACE = timedelta(minutes=15)
+#: The largest page Core's agent-run list returns (newest first).
+_AGENT_RUNS_PAGE = 200
 
 #: How long to wait on Core. Explicit, and matching ideation's equivalent: a bare
 #: ``httpx.AsyncClient()`` silently carries httpx's own 5s default that nobody
@@ -290,8 +297,61 @@ async def get_model_selection(admin: ForwardedUser = Depends(require_admin)) -> 
     return await model_selection.describe(_admin_backend(admin))
 
 
+async def _agent_runs(
+    admin: ForwardedUser, agent_name: str, run_status: str | None = None
+) -> list[dict[str, Any]]:
+    """One agent's recent runs, newest first, without dry runs."""
+    params = {"agent_name": agent_name, "limit": str(_AGENT_RUNS_PAGE)}
+    if run_status is not None:
+        params["status"] = run_status
+    runs = await _core_request("GET", _AGENT_RUNS_BASE, admin=admin, params=params)
+    return [run for run in runs if not run.get("dry_run")]
+
+
+def _is_since(timestamp: str | None, cutoff: datetime) -> bool:
+    if not timestamp:
+        return False
+    moment = datetime.fromisoformat(timestamp)
+    return (moment if moment.tzinfo else moment.replace(tzinfo=UTC)) >= cutoff
+
+
+async def _chain_of(admin: ForwardedUser, run: dict[str, Any]) -> str | None:
+    """A run's ``causation_id``, which only Core's single-run read carries."""
+    detail = await _core_request("GET", f"{_AGENT_RUNS_BASE}/{run['id']}", admin=admin)
+    return detail.get("causation_id")
+
+
+async def _awaiting_ranking(admin: ForwardedUser) -> bool:
+    """Whether a scout's research has just finished and has no ranking run yet.
+
+    A scout counts when all its research runs have finished, at least one
+    successfully, within ``_RANKING_GRACE``, and no synthesis run shares its chain.
+    """
+    cutoff = datetime.now(UTC) - _RANKING_GRACE
+    agents: dict[str, set[str]] = {}
+    succeeded: set[str] = set()
+    for agent_name in RESEARCH_AGENT_NAMES:
+        for run_status in _FINISHED_RUN_STATUSES:
+            for run in await _agent_runs(admin, agent_name, run_status):
+                if not _is_since(run.get("completed_at"), cutoff):
+                    continue
+                chain = await _chain_of(admin, run)
+                if chain is None:
+                    continue
+                agents.setdefault(chain, set()).add(agent_name)
+                if run_status == "completed":
+                    succeeded.add(chain)
+    unranked = {c for c in succeeded if len(agents[c]) == len(RESEARCH_AGENT_NAMES)}
+    if not unranked:
+        return False
+    for run in await _agent_runs(admin, SYNTHESIS_AGENT_NAME):
+        if _is_since(run.get("created_at"), cutoff):
+            unranked.discard(await _chain_of(admin, run))
+    return bool(unranked)
+
+
 async def _scout_in_progress(admin: ForwardedUser) -> bool:
-    """Whether any founder's scout has an agent run that has not finished.
+    """Whether any founder's scout has an unfinished agent run or awaits ranking.
 
     Read from Core's agent runs, not the scout run rows: those are owner-scoped,
     and only advance when their founder polls them, so an abandoned one would
@@ -299,15 +359,20 @@ async def _scout_in_progress(admin: ForwardedUser) -> bool:
     """
     for agent_name in _SCOUT_AGENT_NAMES:
         for run_status in _ACTIVE_RUN_STATUSES:
-            runs = await _core_request(
-                "GET",
-                _AGENT_RUNS_BASE,
-                admin=admin,
-                params={"agent_name": agent_name, "status": run_status},
-            )
-            if any(not run.get("dry_run") for run in runs):
+            if await _agent_runs(admin, agent_name, run_status):
                 return True
-    return False
+    return await _awaiting_ranking(admin)
+
+
+async def _refuse_during_scout(admin: ForwardedUser) -> None:
+    if await _scout_in_progress(admin):
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                "A scout is in progress, so the model cannot be changed. "
+                "Try again when it finishes."
+            ),
+        )
 
 
 @app.put("/model")
@@ -318,20 +383,22 @@ async def set_model_selection(
 
     Refused while a scout is running: Core reads the synthesis model from the
     stored row when research finishes, so a switch would mix models in one run.
+
+    Checked again after the write, and undone if a scout started meanwhile.
     """
-    if await _scout_in_progress(admin):
-        raise HTTPException(
-            status_code=409,
-            detail=(
-                "A scout is in progress, so the model cannot be changed. "
-                "Try again when it finishes."
-            ),
-        )
+    await _refuse_during_scout(admin)
     backend = _admin_backend(admin)
+    previous = model_selection.selected_base_model(await backend.list_catalog())
     try:
         await model_selection.apply_selection(backend, body.model_id)
     except model_selection.ModelSelectionError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+    try:
+        await _refuse_during_scout(admin)
+    except HTTPException:
+        await model_selection.apply_selection(backend, previous)
+        await _refresh_ranking_definition()
+        raise
     await _refresh_ranking_definition()
     return await model_selection.describe(backend)
 

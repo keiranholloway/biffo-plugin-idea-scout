@@ -24,10 +24,18 @@ from idea_scout.definitions import (
     RESEARCH_AGENT_NAMES,
     seed_config_payloads,
 )
-from idea_scout.models import BuildType, BusinessModel, Candidate, ScoutRun, UserProfile
+from idea_scout.models import (
+    BuildType,
+    BusinessModel,
+    Candidate,
+    ModelCatalogEntry,
+    ScoutRun,
+    UserProfile,
+)
 from idea_scout.service import (
     IdeaScoutService,
     InvalidComplexityError,
+    ModelChangedError,
     RunNotFoundError,
     UnknownBuildTypeError,
     UnknownBusinessModelError,
@@ -88,6 +96,33 @@ async def test_start_fans_out_to_all_three_research_angles():
     assert run.status == m.RESEARCHING
     assert len(run.research_run_ids) == 3
     assert [r["agent_name"] for r in core.requested] == list(RESEARCH_AGENT_NAMES)
+
+
+async def test_a_model_switch_while_the_scout_is_starting_abandons_the_start():
+    core = FakeCoreGateway()
+
+    def select(model_id: str) -> None:
+        core.model_catalog = [
+            ModelCatalogEntry(
+                id=model_id, model_id=model_id, label=model_id, active=True, is_default=True
+            )
+        ]
+
+    select("vendor/model-a")
+    read_profile = core.get_user_profile
+
+    async def switch_then_read_profile(*, owner_sub: str) -> UserProfile:
+        select("vendor/model-b")
+        return await read_profile(owner_sub=owner_sub)
+
+    core.get_user_profile = switch_then_read_profile  # type: ignore[method-assign]
+
+    with pytest.raises(ModelChangedError):
+        await _start(core)
+
+    # An incomplete research set never fires the ranking, and no run is recorded.
+    assert len(core.agent_runs) == len(RESEARCH_AGENT_NAMES) - 1
+    assert await core.list_runs(owner_sub=OWNER) == []
 
 
 async def test_the_brief_carries_the_profile_the_build_type_and_the_complexity():
