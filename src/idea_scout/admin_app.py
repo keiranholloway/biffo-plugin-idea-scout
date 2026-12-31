@@ -101,6 +101,9 @@ _FINISHED_RUN_STATUSES = ("completed", "failed")
 #: treated as abandoned, so that it cannot block model changes for good. Core
 #: creates the ranking run within moments; past this the handoff has failed.
 _RANKING_GRACE = timedelta(minutes=10)
+#: The most time between the creation of two research runs of one chain: a single
+#: ``start_run`` call requests them all, and Lambda ends a call after 15 minutes.
+_CHAIN_START_SPAN = timedelta(minutes=15)
 #: The largest page Core's agent-run list returns (newest first).
 _AGENT_RUNS_PAGE = 200
 
@@ -309,11 +312,27 @@ async def _agent_runs(
     return [run for run in runs if not run.get("dry_run")]
 
 
-def _is_since(timestamp: str | None, cutoff: datetime) -> bool:
+def _moment(timestamp: str | None) -> datetime | None:
     if not timestamp:
-        return False
+        return None
     moment = datetime.fromisoformat(timestamp)
-    return (moment if moment.tzinfo else moment.replace(tzinfo=UTC)) >= cutoff
+    return moment if moment.tzinfo else moment.replace(tzinfo=UTC)
+
+
+def _is_since(timestamp: str | None, cutoff: datetime) -> bool:
+    moment = _moment(timestamp)
+    return moment is not None and moment >= cutoff
+
+
+def _may_share_a_chain(created: datetime | None, others: list[datetime | None]) -> bool:
+    """Whether a run was created close enough to a chain's runs to be one of them.
+
+    An unknown creation time rules nothing out.
+    """
+    return any(
+        created is None or other is None or abs(created - other) <= _CHAIN_START_SPAN
+        for other in others
+    )
 
 
 async def _chain_of(admin: ForwardedUser, run: dict[str, Any]) -> str | None:
@@ -327,7 +346,8 @@ async def _awaiting_ranking(admin: ForwardedUser) -> bool:
 
     A scout counts when all its research runs have finished, at least one
     successfully, the last of them within ``_RANKING_GRACE``, and no finished
-    synthesis run shares its chain.
+    synthesis run shares its chain. A run that finished earlier is read only if
+    it was created within ``_CHAIN_START_SPAN`` of a chain still missing its agent.
     """
     cutoff = datetime.now(UTC) - _RANKING_GRACE
     recent: list[tuple[str, str, dict[str, Any]]] = []
@@ -340,16 +360,23 @@ async def _awaiting_ranking(admin: ForwardedUser) -> bool:
     older.sort(key=lambda item: item[2].get("created_at") or "", reverse=True)
     agents: dict[str, set[str]] = {}
     succeeded: set[str] = set()
+    created: dict[str, list[datetime | None]] = {}
     # The recent runs name the chains that count; older runs only complete them.
     for is_recent, group in ((True, recent), (False, older)):
         for agent_name, run_status, run in group:
-            # Each chain read is a call to Core: skip runs no chain is missing.
-            if not is_recent and all(agent_name in names for names in agents.values()):
+            started = _moment(run.get("created_at"))
+            # Each chain read is a call to Core: skip runs no chain can be missing.
+            if not is_recent and not any(
+                agent_name not in names and _may_share_a_chain(started, created[chain])
+                for chain, names in agents.items()
+            ):
                 continue
             chain = await _chain_of(admin, run)
             if chain is None or not (is_recent or chain in agents):
                 continue
             agents.setdefault(chain, set()).add(agent_name)
+            if is_recent:
+                created.setdefault(chain, []).append(started)
             if run_status == "completed":
                 succeeded.add(chain)
     unranked = {c for c in succeeded if len(agents[c]) == len(RESEARCH_AGENT_NAMES)}
