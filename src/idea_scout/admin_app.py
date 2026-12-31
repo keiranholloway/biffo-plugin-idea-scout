@@ -52,6 +52,7 @@ from __future__ import annotations
 
 import os
 import re
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -290,8 +291,69 @@ async def get_model_selection(admin: ForwardedUser = Depends(require_admin)) -> 
     return await model_selection.describe(_admin_backend(admin))
 
 
+#: How long after research finishes a missing ranking run still blocks a model
+#: change. Core creates it within moments; past this the handoff has failed.
+_HANDOFF_LIMIT = timedelta(minutes=10)
+#: How far back to look for the sibling research runs of such a chain.
+_SIBLING_LOOKBACK = timedelta(hours=1)
+
+
+def _since(timestamp: str | None) -> timedelta:
+    """Age of a Core timestamp (naive means UTC); ``timedelta.max`` when absent."""
+    if not timestamp:
+        return timedelta.max
+    at = datetime.fromisoformat(timestamp)
+    return datetime.now(UTC) - (at if at.tzinfo else at.replace(tzinfo=UTC))
+
+
+async def _list_runs(admin: ForwardedUser, **params: str) -> list[dict[str, Any]]:
+    """This tenant's non-dry agent runs, newest first."""
+    runs = await _core_request("GET", _AGENT_RUNS_BASE, admin=admin, params=params)
+    return [run for run in runs if not run.get("dry_run")]
+
+
+async def _chain_of(admin: ForwardedUser, run: dict[str, Any]) -> str | None:
+    """A run's causation chain, which only the detail read carries."""
+    detail = await _core_request("GET", f"{_AGENT_RUNS_BASE}/{run['id']}", admin=admin)
+    return detail.get("causation_id")
+
+
+async def _awaiting_ranking(admin: ForwardedUser) -> bool:
+    """Whether research has just finished and its ranking run does not exist yet.
+
+    A chain whose research all failed gets no ranking run, so only a chain with a
+    completed research run counts.
+    """
+    finished: dict[str, list[dict[str, Any]]] = {}
+    for agent_name in RESEARCH_AGENT_NAMES:
+        for run_status in ("completed", "failed"):
+            for run in await _list_runs(admin, agent_name=agent_name, status=run_status):
+                if _since(run.get("completed_at")) > _SIBLING_LOOKBACK:
+                    continue
+                chain = await _chain_of(admin, run)
+                if chain:
+                    finished.setdefault(chain, []).append(run)
+    waiting = {
+        chain
+        for chain, runs in finished.items()
+        if any(r["status"] == "completed" for r in runs)
+        and min(_since(r["completed_at"]) for r in runs) <= _HANDOFF_LIMIT
+    }
+    if not waiting:
+        return False
+    for run in await _list_runs(admin, agent_name=SYNTHESIS_AGENT_NAME):
+        # A still-active ranking run does not release its chain: it may have been
+        # created after the active-run reads.
+        if run["status"] in _ACTIVE_RUN_STATUSES:
+            continue
+        if _since(run.get("created_at")) <= _SIBLING_LOOKBACK:
+            waiting.discard(await _chain_of(admin, run))
+    return bool(waiting)
+
+
 async def _scout_in_progress(admin: ForwardedUser) -> bool:
-    """Whether any founder's scout has an agent run that has not finished.
+    """Whether any founder's scout has an agent run that has not finished, or
+    is between research and ranking.
 
     Read from Core's agent runs, not the scout run rows: those are owner-scoped,
     and only advance when their founder polls them, so an abandoned one would
@@ -299,15 +361,10 @@ async def _scout_in_progress(admin: ForwardedUser) -> bool:
     """
     for agent_name in _SCOUT_AGENT_NAMES:
         for run_status in _ACTIVE_RUN_STATUSES:
-            runs = await _core_request(
-                "GET",
-                _AGENT_RUNS_BASE,
-                admin=admin,
-                params={"agent_name": agent_name, "status": run_status},
-            )
-            if any(not run.get("dry_run") for run in runs):
+            if await _list_runs(admin, agent_name=agent_name, status=run_status):
                 return True
-    return False
+    # Read after the active runs, so research that finished meanwhile is seen.
+    return await _awaiting_ranking(admin)
 
 
 @app.put("/model")

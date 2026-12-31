@@ -11,6 +11,7 @@ from __future__ import annotations
 import functools
 import json
 import shutil
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import httpx
@@ -133,11 +134,16 @@ def host(tmp_path, monkeypatch) -> Any:
             return httpx.Response(
                 200,
                 json=[
-                    r
+                    # As Core's summaries: no causation chain.
+                    {k: v for k, v in r.items() if k != "causation_id"}
                     for r in agent_runs
-                    if r["agent_name"] == params["agent_name"] and r["status"] == params["status"]
+                    if r["agent_name"] == params["agent_name"]
+                    and params.get("status") in (None, r["status"])
                 ],
             )
+        if path.startswith(f"{_AGENT_RUNS}/"):
+            run_id = path.rpartition("/")[2]
+            return httpx.Response(200, json=next(r for r in agent_runs if r["id"] == run_id))
         if request.method == "GET":
             return httpx.Response(200, json=[{"agent_key": n} for n in ALL_AGENT_NAMES])
         return httpx.Response(200, json=json.loads(request.content))
@@ -199,6 +205,81 @@ async def test_the_model_cannot_be_changed_while_a_scout_is_running(host, agent_
 )
 async def test_only_a_running_scout_blocks_a_model_change(host, run):
     agent_runs.append(run)
+
+    put = await _switch_model(host)
+
+    assert put.status_code == 200, put.text
+
+
+def _ago(**delta: float) -> str:
+    return (datetime.now(UTC) - timedelta(**delta)).isoformat()
+
+
+def _finished(
+    agent_name: str, *, status: str = "completed", chain: str = "chain-1", **ago: float
+) -> dict[str, Any]:
+    at = _ago(**(ago or {"seconds": 5}))
+    return {
+        "id": f"run-{len(agent_runs)}",
+        "agent_name": agent_name,
+        "status": status,
+        "dry_run": False,
+        "causation_id": chain,
+        "created_at": at,
+        "completed_at": at,
+    }
+
+
+def _research(*statuses: str, **kwargs: Any) -> None:
+    for agent_name, status in zip(RESEARCH_AGENT_NAMES, statuses, strict=True):
+        agent_runs.append(_finished(agent_name, status=status, **kwargs))
+
+
+@pytest.mark.parametrize(
+    "statuses",
+    [("completed", "completed", "completed"), ("completed", "failed", "failed")],
+)
+async def test_the_model_cannot_be_changed_between_research_and_ranking(host, statuses):
+    _research(*statuses)
+    # Another scout's ranking does not release this chain.
+    agent_runs.append(_finished(SYNTHESIS_AGENT_NAME, chain="chain-2"))
+
+    put = await _switch_model(host)
+
+    assert put.status_code == 409, put.text
+    assert "scout is in progress" in put.json()["detail"]
+    assert service_writes == []
+
+
+async def test_a_failure_that_ends_research_late_still_waits_for_ranking(host):
+    agent_runs.append(_finished(RESEARCH_AGENT_NAMES[0], minutes=20))
+    agent_runs.append(_finished(RESEARCH_AGENT_NAMES[1], status="failed"))
+
+    put = await _switch_model(host)
+
+    assert put.status_code == 409, put.text
+
+
+@pytest.mark.parametrize("status", ["completed", "failed"])
+async def test_a_finished_ranking_run_releases_its_chain(host, status):
+    _research("completed", "completed", "completed")
+    agent_runs.append(_finished(SYNTHESIS_AGENT_NAME, status=status))
+
+    put = await _switch_model(host)
+
+    assert put.status_code == 200, put.text
+
+
+async def test_research_that_all_failed_does_not_block(host):
+    _research("failed", "failed", "failed")
+
+    put = await _switch_model(host)
+
+    assert put.status_code == 200, put.text
+
+
+async def test_a_failed_handoff_stops_blocking_after_the_time_limit(host):
+    _research("completed", "completed", "completed", minutes=11)
 
     put = await _switch_model(host)
 
