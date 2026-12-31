@@ -371,7 +371,7 @@ describe('Idea Scout admin panel', () => {
       })
     })
 
-    it('clears the existing default when another model is marked default', async () => {
+    it('offers no way to change the selected model from the Models tab', async () => {
       const user = userEvent.setup()
       render(<App />)
 
@@ -379,13 +379,10 @@ describe('Idea Scout admin panel', () => {
       expect(await screen.findByText(/Current default model: Claude Opus \(Web\)/)).toBeTruthy()
       const editButtons = await screen.findAllByRole('button', { name: /^Edit$/i })
       await user.click(editButtons[1])
-      await user.click(screen.getByLabelText('Default'))
-      await user.click(screen.getByRole('button', { name: /^Save$/i }))
-
-      await waitFor(() => {
-        expect(updateModelCatalogEntry).toHaveBeenCalledWith('model2', { is_default: true })
-        expect(updateModelCatalogEntry).toHaveBeenCalledWith('model1', { is_default: false })
-      })
+      expect(screen.queryByRole('checkbox', { name: /default/i })).toBeNull()
+      await user.click(screen.getByRole('button', { name: /^Cancel$/i }))
+      await user.click(screen.getByRole('button', { name: /Add.*Model/i }))
+      expect(screen.queryByRole('checkbox', { name: /default/i })).toBeNull()
     })
   })
 

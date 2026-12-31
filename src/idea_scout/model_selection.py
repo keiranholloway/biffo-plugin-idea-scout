@@ -43,6 +43,10 @@ class ModelSelectionError(Exception):
     """The requested model cannot be selected (maps to HTTP 422)."""
 
 
+class CatalogRowNotFoundError(ModelSelectionError):
+    """No catalog row has that id (maps to HTTP 404)."""
+
+
 class CatalogBackend(Protocol):
     async def list_catalog(self) -> list[dict[str, Any]]:
         """Every catalog row (active or not): id, model_id, label, active, is_default."""
@@ -232,6 +236,58 @@ async def _set_only_default(
             await backend.update_catalog(row_id, {"is_default": True})
 
 
+async def _catalog_row(backend: CatalogBackend, row_id: str) -> tuple[dict[str, Any], bool]:
+    """The row, and whether it is the selected model."""
+    rows = await backend.list_catalog()
+    row = next((r for r in rows if str(r["id"]) == row_id), None)
+    if row is None:
+        raise CatalogRowNotFoundError("No such model in the catalog.")
+    selected = selected_row(rows)
+    return row, selected is not None and str(selected["id"]) == row_id
+
+
+def _check_model_id(model_id: str) -> None:
+    try:
+        validate_base_model(model_id)
+    except InvalidBaseModelError as exc:
+        raise ModelSelectionError(str(exc)) from exc
+
+
+_SELECTION_ONLY = "The selected model is changed only with the Agents dropdown (PUT /model)."
+
+
+async def create_entry(backend: CatalogBackend, fields: dict[str, Any]) -> None:
+    """Add a catalog row. It is never the selected one."""
+    _check_model_id(str(fields.get("model_id", "")))
+    if fields.get("is_default"):
+        raise ModelSelectionError(_SELECTION_ONLY)
+    await backend.create_catalog({**fields, "is_default": False})
+
+
+async def update_entry(backend: CatalogBackend, row_id: str, fields: dict[str, Any]) -> None:
+    """Edit a catalog row without changing which model the agents run on."""
+    row, is_selected = await _catalog_row(backend, row_id)
+    renamed = "model_id" in fields and fields["model_id"] != row.get("model_id")
+    # Only a changed id is checked, so a legacy ':' row can still be deactivated.
+    if renamed:
+        _check_model_id(str(fields["model_id"]))
+    if "is_default" in fields and bool(fields["is_default"]) != bool(row.get("is_default")):
+        raise ModelSelectionError(_SELECTION_ONLY)
+    if is_selected and (renamed or ("active" in fields and not fields["active"])):
+        raise ModelSelectionError(
+            "This is the selected model. Choose another in the Agents dropdown first."
+        )
+    await backend.update_catalog(row_id, fields)
+
+
+async def check_deletable(backend: CatalogBackend, row_id: str) -> None:
+    _, is_selected = await _catalog_row(backend, row_id)
+    if is_selected:
+        raise ModelSelectionError(
+            "This is the selected model. Choose another in the Agents dropdown first."
+        )
+
+
 async def describe(backend: ModelBackend) -> dict[str, Any]:
     """``GET /model``: the selection, the options, and each agent's models."""
     rows = await backend.list_catalog()
@@ -322,9 +378,15 @@ class RequestBackend:
         agents_path: str,
         seed_path: str | None = None,
         not_found: type[Exception] = LookupError,
+        catalog_write: Any = None,
+        catalog_write_path: str | None = None,
     ) -> None:
         self._request = request
         self._catalog = catalog_path
+        # Core serves no user-token create or update for the catalog, so the
+        # admin binding writes it through another caller and path.
+        self._catalog_write = catalog_write or request
+        self._catalog_write_path = catalog_write_path or catalog_path
         self._agents = agents_path
         self._seed = seed_path
         self._not_found = not_found
@@ -344,13 +406,13 @@ class RequestBackend:
                 return rows
 
     async def create_catalog(self, row: dict[str, Any]) -> None:
-        await self._request("POST", self._catalog, json=row)
+        await self._catalog_write("POST", self._catalog_write_path, json=row)
 
     async def update_catalog(self, row_id: str, fields: dict[str, Any]) -> None:
         current = next((r for r in await self.list_catalog() if str(r["id"]) == row_id), None)
         body = {k: v for k, v in (current or {}).items() if k not in _WRITE_DROP}
         body.update(fields)
-        await self._request("PUT", f"{self._catalog}/{row_id}", json=body)
+        await self._catalog_write("PUT", f"{self._catalog_write_path}/{row_id}", json=body)
 
     async def get_agent_models(self) -> dict[str, str | None]:
         found: dict[str, dict[str, Any]] = {}

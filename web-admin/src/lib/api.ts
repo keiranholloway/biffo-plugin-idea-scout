@@ -144,11 +144,11 @@ export function createApi(token: () => string | null | Promise<string | null>) {
     listModelCatalog: () =>
       request<ModelCatalogEntry[]>('GET', '/idea_scout_model_catalog', undefined, MODEL_CATALOG_BASE),
     createModelCatalogEntry: (entry: Omit<ModelCatalogEntry, 'id'>) =>
-      request<ModelCatalogEntry>('POST', '/idea_scout_model_catalog', entry, MODEL_CATALOG_BASE),
+      request<void>('POST', '/model-catalog', entry, AGENTS_BASE),
     updateModelCatalogEntry: (entryId: string, updates: Partial<ModelCatalogEntry>) =>
-      request<ModelCatalogEntry>('PUT', `/idea_scout_model_catalog/${entryId}`, updates, MODEL_CATALOG_BASE),
+      request<void>('PUT', `/model-catalog/${entryId}`, updates, AGENTS_BASE),
     deleteModelCatalogEntry: (entryId: string) =>
-      request<void>('DELETE', `/idea_scout_model_catalog/${entryId}`, undefined, MODEL_CATALOG_BASE),
+      request<void>('DELETE', `/model-catalog/${entryId}`, undefined, AGENTS_BASE),
   }
 }
 

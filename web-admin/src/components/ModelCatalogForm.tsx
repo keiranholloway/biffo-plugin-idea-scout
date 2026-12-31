@@ -79,15 +79,6 @@ export function ModelCatalogForm({ onSubmit }: ModelCatalogFormProps) {
             Active
           </label>
 
-          <label className="checkbox">
-            <input
-              type="checkbox"
-              checked={form.is_default ?? false}
-              onChange={(e) => setForm({ ...form, is_default: e.target.checked })}
-            />
-            Set as Default
-          </label>
-
           <button type="submit" className="biffo-btn-primary">
             Create Model
           </button>

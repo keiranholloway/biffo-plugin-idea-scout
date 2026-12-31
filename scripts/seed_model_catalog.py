@@ -29,6 +29,8 @@ from typing import Any
 from idea_scout.definitions import CURATED_MODELS
 
 _MODEL_CATALOG_PATH = "/api/v1/plugins/idea-scout/idea_scout_model_catalog"
+#: Creates go through the plugin's validating route; Core serves no direct create.
+_CREATE_PATH = "/api/v1/plugins/idea-scout/admin/model-catalog"
 
 #: The curated base models, from the one shared list.
 MODELS: list[dict[str, Any]] = [
@@ -75,7 +77,7 @@ def main() -> int:
         if model["model_id"] in have:
             continue
         try:
-            _request("POST", url, token, model)
+            _request("POST", f"{api}{_CREATE_PATH}", token, model)
         except urllib.error.HTTPError as exc:
             print(f"Failed on {model['model_id']}: {exc.code} {exc.reason}", file=sys.stderr)
             return 1

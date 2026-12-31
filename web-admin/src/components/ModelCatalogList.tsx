@@ -9,7 +9,7 @@ interface ModelCatalogListProps {
   onDelete: (entryId: string) => void
 }
 
-const EDITABLE_FIELDS = ['model_id', 'label', 'active', 'is_default'] as const
+const EDITABLE_FIELDS = ['model_id', 'label', 'active'] as const
 
 export function ModelCatalogList({ entries, onUpdate, onDelete }: ModelCatalogListProps) {
   const [editingId, setEditingId] = useState<string | null>(null)
@@ -25,7 +25,6 @@ export function ModelCatalogList({ entries, onUpdate, onDelete }: ModelCatalogLi
       model_id: entry.model_id,
       label: entry.label,
       active: entry.active,
-      is_default: entry.is_default,
     })
     setIdError(null)
   }
@@ -74,7 +73,7 @@ export function ModelCatalogList({ entries, onUpdate, onDelete }: ModelCatalogLi
             ? `Current default model: ${currentDefault.label}`
             : `Warning: ${defaults.length} models are marked default (${defaults
                 .map((d) => d.label)
-                .join(', ')}). Saving a model as default will clear the others.`}
+                .join(', ')}). Choose the model in the Agents tab to clear the others.`}
       </p>
       {entries.map((entry) =>
         editingId === entry.id ? (
@@ -110,15 +109,6 @@ export function ModelCatalogList({ entries, onUpdate, onDelete }: ModelCatalogLi
                   onChange={(e) => setEditForm({ ...editForm, active: e.target.checked })}
                 />
                 Active
-              </label>
-
-              <label className="checkbox">
-                <input
-                  type="checkbox"
-                  checked={editForm.is_default ?? false}
-                  onChange={(e) => setEditForm({ ...editForm, is_default: e.target.checked })}
-                />
-                Default
               </label>
 
               <div className="admin-form-actions">
