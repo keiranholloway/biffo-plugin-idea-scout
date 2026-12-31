@@ -330,19 +330,24 @@ async def get_chat_agent(agent_key: str, admin: ForwardedUser = Depends(require_
 async def update_chat_agent(
     agent_key: str, body: dict[str, Any], admin: ForwardedUser = Depends(require_admin)
 ) -> Any:
-    if "model" in body:
-        effective = await model_selection.effective_for_agent(_admin_backend(admin), agent_key)
-        if effective is None:
-            _refuse_variant_model(body["model"])
-        elif body["model"] != effective:
-            raise HTTPException(
-                status_code=422,
-                detail=(
-                    f"An agent's model is not set per agent. It is {effective!r}, "
-                    "derived from the single selected model; change it with PUT /model."
-                ),
-            )
-    saved = await _core_request("PUT", f"{_CHAT_AGENTS_BASE}/{agent_key}", admin=admin, json=body)
+    path = f"{_CHAT_AGENTS_BASE}/{agent_key}"
+    effective = await model_selection.effective_for_agent(_admin_backend(admin), agent_key)
+    if body.get("model") is None:
+        # The panel never sends a model, and Core's update is a full replace that
+        # requires one. An agent this plugin does not know keeps its stored model.
+        model = effective or (await _core_request("GET", path, admin=admin))["model"]
+        body = {**body, "model": model}
+    elif effective is None:
+        _refuse_variant_model(body["model"])
+    elif body["model"] != effective:
+        raise HTTPException(
+            status_code=422,
+            detail=(
+                f"An agent's model is not set per agent. It is {effective!r}, "
+                "derived from the single selected model; change it with PUT /model."
+            ),
+        )
+    saved = await _core_request("PUT", path, admin=admin, json=body)
     if agent_key == SYNTHESIS_AGENT_NAME:
         await _refresh_ranking_definition()
     return saved

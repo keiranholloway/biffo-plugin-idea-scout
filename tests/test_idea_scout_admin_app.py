@@ -12,7 +12,9 @@ mounted app can honour, so these assert relative paths.
 
 import pytest
 from biffo_plugin_sdk import ForwardedUser
+from fastapi import HTTPException
 from fastapi.testclient import TestClient
+from pydantic import BaseModel, Field, ValidationError
 
 from idea_scout.admin_app import app
 from idea_scout.definitions import (
@@ -420,3 +422,63 @@ def test_a_base_model_is_still_saved_for_an_unknown_agent(method, path, status, 
 
     assert response.status_code == status
     assert sent == [body]
+
+
+class _CoreUpdate(BaseModel):
+    """The required fields of Core's ``UpdatePluginChatAgentRequest`` (a full replace)."""
+
+    agent_name: str = Field(min_length=1)
+    role: str = Field(min_length=1)
+    system_prompt: str = Field(min_length=1)
+    model: str = Field(min_length=1)
+    required_group: str = Field(min_length=1)
+
+
+@pytest.mark.parametrize(
+    ("agent_key", "expected_model"),
+    [
+        (COMMUNITY_AGENT_NAME, DEFAULT_RESEARCH_MODEL),
+        ("my-extra-agent", "vendor/stored-model"),
+    ],
+)
+def test_an_edit_without_a_model_is_accepted_by_core(agent_key, expected_model, monkeypatch):
+    """The Agents page strips ``model`` from an edit, and Core requires it."""
+    import idea_scout.admin_app as admin_app
+
+    stored = {
+        "agent_key": agent_key,
+        "agent_name": agent_key,
+        "role": agent_key,
+        "system_prompt": "Old prompt",
+        "model": "vendor/stored-model",
+        "required_group": "founder",
+        "active": True,
+    }
+    saved: list = []
+
+    async def _core(method, path, *, admin, json=None):
+        if path == admin_app._CATALOG_BASE:
+            return []
+        assert path == f"{admin_app._CHAT_AGENTS_BASE}/{agent_key}"
+        if method == "GET":
+            return stored
+        try:
+            _CoreUpdate.model_validate(json)
+        except ValidationError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        saved.append(json)
+        return json
+
+    monkeypatch.setattr(admin_app, "_core_request", _core)
+    admin_app.app.dependency_overrides[admin_app.require_admin] = lambda: ForwardedUser(
+        sub="admin-sub", groups=["admin"], token="t"
+    )
+    edit = {k: v for k, v in stored.items() if k != "model"}
+    edit["system_prompt"] = "New prompt"
+    try:
+        response = TestClient(admin_app.app).put(f"/chat-agents/{agent_key}", json=edit)
+    finally:
+        admin_app.app.dependency_overrides.clear()
+
+    assert response.status_code == 200, response.text
+    assert saved == [{**edit, "model": expected_model}]
