@@ -9,6 +9,7 @@ from typing import Any
 import pytest
 from biffo_plugin_sdk import ForwardedUser
 from fakes import FakeCoreGateway
+from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
 from idea_scout import admin_app as admin_module
@@ -181,6 +182,30 @@ def test_a_scout_found_once_the_change_is_marked_leaves_everything_unchanged(adm
     assert response.status_code == 409, response.text
     assert [r["id"] for r in backend.catalog if r["is_default"]] == ["c1"]
     assert backend.agents == {}
+
+
+def test_a_failed_change_restores_the_previous_model_and_removes_the_mark(admin):
+    client, backend = admin
+    backend.agents = ms.effective_models("a/one")
+    write = backend.set_agent_model
+    failures = [HTTPException(status_code=502, detail="agent write failed")]
+
+    async def fail_on_the_second_agent(agent_key, model):
+        if failures and agent_key == ALL_AGENT_NAMES[1]:
+            raise failures.pop()
+        await write(agent_key, model)
+
+    backend.set_agent_model = fail_on_the_second_agent
+
+    response = client.put("/model", json={"model_id": "b/two"})
+
+    assert response.status_code == 502, response.text
+    # The first agent had been switched before the failure.
+    assert ("set", ALL_AGENT_NAMES[0], effective_model("b/two", ALL_AGENT_NAMES[0])) in (
+        backend.writes
+    )
+    assert [r["id"] for r in backend.catalog if r["is_default"]] == ["c1"]
+    assert backend.agents == ms.effective_models("a/one")
 
 
 @pytest.mark.parametrize("after_write", range(len(ALL_AGENT_NAMES) + 2))
