@@ -232,7 +232,12 @@ jobs:
     runs-on: ${{ vars.RUNNER_LABEL || 'ubuntu-latest' }}
     timeout-minutes: 20
     steps:
+      # Full history: both audit scripts compare findings against the base
+      # commit (origin/<base> on a PR, the pushed-from sha on a push). A shallow
+      # checkout has neither, so every pre-existing advisory blocks (#263).
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          fetch-depth: 0
       - uses: astral-sh/setup-uv@v5
         with:
           enable-cache: true
