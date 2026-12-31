@@ -287,6 +287,18 @@ async def set_model_selection(
     return await model_selection.describe(backend)
 
 
+def _refuse_variant_model(model: Any) -> None:
+    """Refuse a ``:`` model for an agent whose model this plugin does not derive."""
+    if ":" in str(model or ""):
+        raise HTTPException(
+            status_code=422,
+            detail=(
+                f"{model!r} is not allowed: variant suffixes such as ':online' "
+                "are decided per agent in code and cannot be saved."
+            ),
+        )
+
+
 @app.get("/chat-agents")
 async def list_chat_agents(admin: ForwardedUser = Depends(require_admin)) -> Any:
     return await _core_request("GET", _CHAT_AGENTS_BASE, admin=admin)
@@ -302,7 +314,9 @@ async def create_chat_agent(
         effective = await model_selection.effective_for_agent(
             _admin_backend(admin), str(body.get("agent_key") or body.get("agent_name") or "")
         )
-        if effective is not None:
+        if effective is None:
+            _refuse_variant_model(body["model"])
+        else:
             body = {**body, "model": effective}
     return await _core_request("POST", _CHAT_AGENTS_BASE, admin=admin, json=body)
 
@@ -318,7 +332,9 @@ async def update_chat_agent(
 ) -> Any:
     if "model" in body:
         effective = await model_selection.effective_for_agent(_admin_backend(admin), agent_key)
-        if effective is not None and body["model"] != effective:
+        if effective is None:
+            _refuse_variant_model(body["model"])
+        elif body["model"] != effective:
             raise HTTPException(
                 status_code=422,
                 detail=(
