@@ -450,11 +450,11 @@
       "permissions": {
         "list": {
           "allowed": true,
-          "required_role": []
+          "required_role": ["admin", "founder"]
         },
         "read": {
           "allowed": true,
-          "required_role": []
+          "required_role": ["admin", "founder"]
         },
         "create": {
           "allowed": true,
@@ -523,11 +523,11 @@
       "permissions": {
         "list": {
           "allowed": true,
-          "required_role": []
+          "required_role": ["admin", "founder"]
         },
         "read": {
           "allowed": true,
-          "required_role": []
+          "required_role": ["admin", "founder"]
         },
         "create": {
           "allowed": true,
@@ -596,11 +596,11 @@
       "permissions": {
         "list": {
           "allowed": true,
-          "required_role": []
+          "required_role": ["admin", "founder"]
         },
         "read": {
           "allowed": true,
-          "required_role": []
+          "required_role": ["admin", "founder"]
         },
         "create": {
           "allowed": true,

@@ -270,7 +270,7 @@ def test_build_types_are_readable_by_founders_and_writable_only_by_admins():
     permissions = table["permissions"]
     for read_op in ("list", "read"):
         assert permissions[read_op]["allowed"] is True
-        assert permissions[read_op]["required_role"] == []
+        assert permissions[read_op]["required_role"] == ["admin", "founder"]
     for write_op in ("create", "update", "delete"):
         assert permissions[write_op]["allowed"] is True
         assert permissions[write_op]["required_role"] == ["admin"]
