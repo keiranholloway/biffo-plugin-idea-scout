@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 from collections.abc import Iterator
+from dataclasses import replace
 from typing import Any
 
 import pytest
@@ -31,6 +32,7 @@ HEADINGS = [
     "Goals",
     "Non-Goals",
     "Personas",
+    "Core Concepts",
     "User Stories",
     "Functional Requirements",
     "UX Surfaces",
@@ -136,6 +138,7 @@ def test_draft_requests_the_writer_run_and_goes_drafting(client, core, ids):
     assert body["compile_run_id"] == run.id
     req = core.requested[-1]
     assert req["agent_name"] == PRD_WRITER_AGENT_NAME
+    assert req["definition"]["timeout_seconds"] == 240
     assert req["output_tool"]["function"]["name"] == PRD_TOOL_NAME
     assert req["output_tool"]["function"]["parameters"] == ProductRequirements.model_json_schema()
     payload = req["input_payload"]
@@ -182,6 +185,46 @@ def test_collected_on_the_prd_id_route_too(client, core, ids):
     client.post(f"/prds/{pid}/draft")
     _writer_run(core).complete(_prd_message())
     assert client.get(f"/prds/{pid}").json()["status"] == "draft"
+
+
+def test_chat_turn_collects_a_finished_run_nobody_has_read(client, core, ids):
+    cid, pid = ids
+    client.post(f"/prds/{pid}/draft")
+    _writer_run(core).complete(_prd_message())
+    resp = client.post(f"/prds/{pid}/messages", json={"message": "one more thing"})
+    assert resp.status_code == 200
+    assert resp.json()["status"] == "draft"
+    body = client.get(f"/candidates/{cid}/prd").json()
+    assert body["prd"]["title"] == "Invoice Chaser"
+    assert body["turn_count"] == 2
+
+
+def test_chat_turn_after_an_unread_failed_run_is_accepted(client, core, ids):
+    _, pid = ids
+    client.post(f"/prds/{pid}/draft")
+    _writer_run(core).fail()
+    resp = client.post(f"/prds/{pid}/messages", json={"message": "try again"})
+    assert resp.status_code == 200
+    assert resp.json()["status"] == "failed"
+
+
+def test_transcript_read_collects_a_finished_run(client, core, ids):
+    _, pid = ids
+    client.post(f"/prds/{pid}/draft")
+    _writer_run(core).complete(_prd_message())
+    assert client.get(f"/prds/{pid}/messages").status_code == 200
+    assert core.prds[0][1].status == "draft"
+
+
+def test_opening_turn_retry_collects_a_finished_run(client, core, ids):
+    cid, pid = ids
+    owner, prd = core.prds[0]
+    core.prds[0] = (owner, replace(prd, turn_count=0))
+    client.post(f"/prds/{pid}/draft")
+    _writer_run(core).complete(_prd_message())
+    body = client.post(f"/candidates/{cid}/prd").json()
+    assert body["status"] == "draft"
+    assert body["turn_count"] == 1
 
 
 def test_malformed_tool_call_fails_the_draft(client, core, ids):
@@ -293,8 +336,6 @@ def test_another_founder_gets_404_on_the_new_routes(client, core, ids):
 
 
 def test_compile_input_is_size_bounded_for_a_full_size_dossier(client, core, ids):
-    from dataclasses import replace
-
     from idea_scout.service import COMPILE_DOSSIER_MAX_CHARS, COMPILE_MESSAGE_MAX_CHARS
 
     cid, pid = ids
