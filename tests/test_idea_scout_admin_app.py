@@ -364,3 +364,59 @@ def test_a_failed_startup_seed_logs_cores_actual_response(monkeypatch):
     logged = "\n".join(record.getMessage() for record in records)
     assert detail in logged, logged
     assert "may be unavailable" not in logged, logged
+
+
+@pytest.mark.parametrize(
+    ("method", "path", "body"),
+    [
+        ("post", "/chat-agents", {"agent_key": "my-extra-agent", "model": "x:online"}),
+        ("put", "/chat-agents/my-extra-agent", {"model": "x:online"}),
+    ],
+)
+def test_a_colon_model_is_refused_for_an_unknown_agent(method, path, body, monkeypatch):
+    import idea_scout.admin_app as admin_app
+
+    sent: list = []
+
+    async def _core(method, path, *, admin, json=None):  # pragma: no cover - must not run
+        sent.append((method, path, json))
+        return json
+
+    monkeypatch.setattr(admin_app, "_core_request", _core)
+    admin_app.app.dependency_overrides[admin_app.require_admin] = lambda: ForwardedUser(
+        sub="admin-sub", groups=["admin"], token="t"
+    )
+    try:
+        response = TestClient(admin_app.app).request(method, path, json=body)
+    finally:
+        admin_app.app.dependency_overrides.clear()
+
+    assert response.status_code == 422
+    assert sent == []
+
+
+@pytest.mark.parametrize(
+    ("method", "path", "status"),
+    [("post", "/chat-agents", 201), ("put", "/chat-agents/my-extra-agent", 200)],
+)
+def test_a_base_model_is_still_saved_for_an_unknown_agent(method, path, status, monkeypatch):
+    import idea_scout.admin_app as admin_app
+
+    sent: list = []
+
+    async def _core(method, path, *, admin, json=None):
+        sent.append(json)
+        return json
+
+    monkeypatch.setattr(admin_app, "_core_request", _core)
+    admin_app.app.dependency_overrides[admin_app.require_admin] = lambda: ForwardedUser(
+        sub="admin-sub", groups=["admin"], token="t"
+    )
+    body = {"agent_key": "my-extra-agent", "model": "vendor/model"}
+    try:
+        response = TestClient(admin_app.app).request(method, path, json=body)
+    finally:
+        admin_app.app.dependency_overrides.clear()
+
+    assert response.status_code == status
+    assert sent == [body]
