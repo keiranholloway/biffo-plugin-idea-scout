@@ -142,6 +142,7 @@ def host(tmp_path, monkeypatch) -> Any:
                 ],
             )
         if path.startswith(f"{_AGENT_RUNS}/"):
+            # Only the single-run read carries ``causation_id``.
             run_id = path.rpartition("/")[2]
             return httpx.Response(200, json=next(r for r in agent_runs if r["id"] == run_id))
         if request.method == "GET":
@@ -211,14 +212,10 @@ async def test_only_a_running_scout_blocks_a_model_change(host, run):
     assert put.status_code == 200, put.text
 
 
-def _ago(**delta: float) -> str:
-    return (datetime.now(UTC) - timedelta(**delta)).isoformat()
-
-
 def _finished(
-    agent_name: str, *, status: str = "completed", chain: str = "chain-1", **ago: float
+    agent_name: str, *, status: str = "completed", chain: str = "chain-1", minutes_ago: float = 0.1
 ) -> dict[str, Any]:
-    at = _ago(**(ago or {"seconds": 5}))
+    at = (datetime.now(UTC) - timedelta(minutes=minutes_ago)).isoformat()
     return {
         "id": f"run-{len(agent_runs)}",
         "agent_name": agent_name,
@@ -230,19 +227,27 @@ def _finished(
     }
 
 
-def _research(*statuses: str, **kwargs: Any) -> None:
-    for agent_name, status in zip(RESEARCH_AGENT_NAMES, statuses, strict=True):
-        agent_runs.append(_finished(agent_name, status=status, **kwargs))
+def _research(*statuses: str, minutes_ago: float = 0.1) -> None:
+    for agent_name, status in zip(RESEARCH_AGENT_NAMES, statuses, strict=False):
+        agent_runs.append(_finished(agent_name, status=status, minutes_ago=minutes_ago))
 
 
 @pytest.mark.parametrize(
     "statuses",
-    [("completed", "completed", "completed"), ("completed", "failed", "failed")],
+    [
+        ("completed", "completed", "completed"),
+        ("failed", "completed", "completed"),
+        ("completed", "failed", "failed"),
+    ],
 )
-async def test_the_model_cannot_be_changed_between_research_and_ranking(host, statuses):
+@pytest.mark.parametrize("other_chain_ranked", [False, True])
+async def test_the_model_cannot_be_changed_between_research_and_ranking(
+    host, statuses, other_chain_ranked
+):
     _research(*statuses)
-    # Another scout's ranking does not release this chain.
-    agent_runs.append(_finished(SYNTHESIS_AGENT_NAME, chain="chain-2"))
+    if other_chain_ranked:
+        # Another scout's ranking does not release this chain.
+        agent_runs.append(_finished(SYNTHESIS_AGENT_NAME, chain="chain-2"))
 
     put = await _switch_model(host)
 
@@ -251,13 +256,26 @@ async def test_the_model_cannot_be_changed_between_research_and_ranking(host, st
     assert service_writes == []
 
 
-async def test_a_failure_that_ends_research_late_still_waits_for_ranking(host):
-    agent_runs.append(_finished(RESEARCH_AGENT_NAMES[0], minutes=20))
-    agent_runs.append(_finished(RESEARCH_AGENT_NAMES[1], status="failed"))
+@pytest.mark.parametrize("siblings", [("completed", "completed"), ("completed", "failed")])
+@pytest.mark.parametrize("siblings_age", [16, 20, 30])
+async def test_the_grace_period_runs_from_the_last_research_to_finish(host, siblings, siblings_age):
+    _research(*siblings, minutes_ago=siblings_age)
+    agent_runs.append(_finished(RESEARCH_AGENT_NAMES[2], status="failed"))
 
     put = await _switch_model(host)
 
     assert put.status_code == 409, put.text
+    assert service_writes == []
+
+
+async def test_research_with_no_completion_time_does_not_block_a_model_change(host):
+    _research("completed", "completed", "completed")
+    for run in agent_runs:
+        run["completed_at"] = None
+
+    put = await _switch_model(host)
+
+    assert put.status_code == 200, put.text
 
 
 @pytest.mark.parametrize("status", ["completed", "failed"])
@@ -270,16 +288,35 @@ async def test_a_finished_ranking_run_releases_its_chain(host, status):
     assert put.status_code == 200, put.text
 
 
-async def test_research_that_all_failed_does_not_block(host):
-    _research("failed", "failed", "failed")
+async def test_a_ranking_run_created_after_the_active_reads_still_blocks(host, monkeypatch):
+    _research("completed", "completed", "completed")
+    agent_runs.append(_finished(SYNTHESIS_AGENT_NAME, status="pending"))
+    real = admin_app._core_request
+
+    async def not_yet_active(method, path, **kwargs):
+        if (kwargs.get("params") or {}).get("status") in ("pending", "running"):
+            return []
+        return await real(method, path, **kwargs)
+
+    monkeypatch.setattr(admin_app, "_core_request", not_yet_active)
 
     put = await _switch_model(host)
 
-    assert put.status_code == 200, put.text
+    assert put.status_code == 409, put.text
+    assert service_writes == []
 
 
-async def test_a_failed_handoff_stops_blocking_after_the_time_limit(host):
-    _research("completed", "completed", "completed", minutes=11)
+@pytest.mark.parametrize(
+    ("statuses", "minutes_ago"),
+    [
+        (("completed", "completed", "completed"), 11),  # just past the time limit
+        (("completed", "completed", "completed"), 60),  # abandoned: never ranked
+        (("failed", "failed", "failed"), 1),  # nothing to rank
+        (("completed", "completed"), 1),  # an incomplete set is never ranked
+    ],
+)
+async def test_a_scout_that_will_not_be_ranked_does_not_block(host, statuses, minutes_ago):
+    _research(*statuses, minutes_ago=minutes_ago)
 
     put = await _switch_model(host)
 

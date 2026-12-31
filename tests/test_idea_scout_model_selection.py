@@ -8,6 +8,8 @@ from typing import Any
 
 import pytest
 from biffo_plugin_sdk import ForwardedUser
+from fakes import FakeCoreGateway
+from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
 from idea_scout import admin_app as admin_module
@@ -24,7 +26,10 @@ from idea_scout.definitions import (
     SYNTHESIS_AGENT_NAME,
     InvalidBaseModelError,
     effective_model,
+    seed_config_payloads,
 )
+from idea_scout.models import BuildType, ModelCatalogEntry
+from idea_scout.service import IdeaScoutService, ModelChangedError
 
 
 class FakeBackend:
@@ -159,6 +164,105 @@ def test_put_model_sets_only_default_and_writes_all_agent_rows(admin):
     body = resp.json()
     assert body["selected_model_id"] == "b/two"
     assert not any(a["drift"] for a in body["agents"])
+
+
+def test_a_scout_found_once_the_change_is_marked_leaves_everything_unchanged(admin, monkeypatch):
+    client, backend = admin
+
+    async def scout_appears_after_the_mark(method, path, *, params, **_kwargs):
+        marked = sum(r["is_default"] for r in backend.catalog) > 1
+        if marked and params.get("status") == "pending":
+            return [{"id": "r1", "dry_run": False}]
+        return []
+
+    monkeypatch.setattr(admin_module, "_core_request", scout_appears_after_the_mark)
+
+    response = client.put("/model", json={"model_id": "b/two"})
+
+    assert response.status_code == 409, response.text
+    assert [r["id"] for r in backend.catalog if r["is_default"]] == ["c1"]
+    assert backend.agents == {}
+
+
+def test_a_failed_change_restores_the_previous_model_and_removes_the_mark(admin):
+    client, backend = admin
+    backend.agents = ms.effective_models("a/one")
+    write = backend.set_agent_model
+    failures = [HTTPException(status_code=502, detail="agent write failed")]
+
+    async def fail_on_the_second_agent(agent_key, model):
+        if failures and agent_key == ALL_AGENT_NAMES[1]:
+            raise failures.pop()
+        await write(agent_key, model)
+
+    backend.set_agent_model = fail_on_the_second_agent
+
+    response = client.put("/model", json={"model_id": "b/two"})
+
+    assert response.status_code == 502, response.text
+    # The first agent had been switched before the failure.
+    assert ("set", ALL_AGENT_NAMES[0], effective_model("b/two", ALL_AGENT_NAMES[0])) in (
+        backend.writes
+    )
+    assert [r["id"] for r in backend.catalog if r["is_default"]] == ["c1"]
+    assert backend.agents == ms.effective_models("a/one")
+
+
+@pytest.mark.parametrize("after_write", range(len(ALL_AGENT_NAMES) + 2))
+def test_a_scout_starting_during_a_change_never_mixes_models(admin, monkeypatch, after_write):
+    """Start a scout after each of the writes ``PUT /model`` makes."""
+    client, backend = admin
+    backend.agents = ms.effective_models("a/one")
+    core = FakeCoreGateway(
+        build_types=[
+            BuildType(id="bt1", key="micro-saas", label="MicroSaaS", description="d", active=True)
+        ]
+    )
+
+    async def catalog(*, active_only=True):
+        return [ModelCatalogEntry(**r) for r in backend.catalog if r["active"]]
+
+    core.list_model_catalog = catalog
+    core.configs = {
+        row["role"]: {"system_prompt": row["system_prompt"], "model": row["model"]}
+        for row in seed_config_payloads()
+    }
+    runs: list[Any] = []
+    writes = 0
+
+    async def start_scout_after(write):
+        nonlocal writes
+        await write
+        if writes == after_write:
+            try:
+                runs.append(
+                    await IdeaScoutService(core).start_run(
+                        owner_sub="founder",
+                        build_type="micro-saas",
+                        complexity=3,
+                    )
+                )
+            except ModelChangedError:
+                pass
+        writes += 1
+
+    update, set_model = backend.update_catalog, backend.set_agent_model
+    backend.update_catalog = lambda *a: start_scout_after(update(*a))
+    backend.set_agent_model = lambda *a: start_scout_after(set_model(*a))
+
+    async def agent_runs(method, path, *, params, **_kwargs):
+        if params.get("status") == "pending" and core.agent_runs:
+            return [{"id": "r1", "dry_run": False}]
+        return []
+
+    monkeypatch.setattr(admin_module, "_core_request", agent_runs)
+
+    response = client.put("/model", json={"model_id": "b/two"})
+
+    assert writes > after_write  # the scout was tried
+    assert response.status_code == 200, response.text
+    for run in runs:
+        assert backend.agents[SYNTHESIS_AGENT_NAME] == run.research_model
 
 
 @pytest.mark.parametrize("model_id", ["c/off", "nope/none", "b/two:online", "legacy/x:online"])
