@@ -8,7 +8,8 @@ import { createRequest, ApiError } from './api-core'
 //   are declared in `biffo.plugin.json`'s `api_routes`, so Core generates them
 //   and the plugin host forwards them (biffo-template#684), authorised by the
 //   table's own permissions: list/read open to any authenticated caller, create/
-//   update/delete admin-only.
+//   update/delete admin-only. The model catalog declares no delete route at all:
+//   a model is retired by making it inactive.
 //
 // - AGENTS_BASE: this plugin's own admin app, which forwards to Core's admin
 //   routes server-side as the calling admin (`admin_app._core_request`).
@@ -147,8 +148,6 @@ export function createApi(token: () => string | null | Promise<string | null>) {
       request<void>('POST', '/model-catalog', entry, AGENTS_BASE),
     updateModelCatalogEntry: (entryId: string, updates: Partial<ModelCatalogEntry>) =>
       request<void>('PUT', `/model-catalog/${entryId}`, updates, AGENTS_BASE),
-    deleteModelCatalogEntry: (entryId: string) =>
-      request<void>('DELETE', `/model-catalog/${entryId}`, undefined, AGENTS_BASE),
   }
 }
 

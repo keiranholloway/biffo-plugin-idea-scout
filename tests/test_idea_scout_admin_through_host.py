@@ -24,7 +24,12 @@ from idea_scout.adapter import CoreHttpError
 from idea_scout.definitions import ALL_AGENT_NAMES, CURATED_MODELS
 from idea_scout.manifest import MANIFEST_PATH
 
-_ROLES = {"admin-token": ["admin"], "founder-token": ["founder"], "other-token": []}
+_ROLES = {
+    "admin-token": ["admin"],
+    "founder-token": ["founder"],
+    "other-token": [],
+    "both-token": ["admin", "founder"],
+}
 _PUBLIC = "/api/v1/plugins"
 
 
@@ -171,7 +176,6 @@ async def test_the_catalog_has_no_unvalidated_create_or_update_route(host, metho
         ("PUT", "/row-0", {"is_default": False}),
         ("PUT", "/row-0", {"active": False}),
         ("PUT", "/row-0", {"model_id": "x/y"}),
-        ("DELETE", "/row-0", None),
     ],
 )
 async def test_catalog_writes_that_are_refused_write_nothing(host, method, path, body):
@@ -219,6 +223,16 @@ async def test_a_failed_service_principal_catalog_write_is_a_502(
     assert got.json() == {"detail": detail}
 
 
-async def test_deleting_an_unselected_model_is_allowed_and_an_unknown_one_is_404(host):
-    gone = await _call(host, "DELETE", "/admin/model-catalog/nope", "admin-token")
-    assert gone.status_code == 404, gone.text
+@pytest.mark.parametrize("row_id", ["row-0", "row-1"])
+@pytest.mark.parametrize("path", ["/idea_scout_model_catalog", "/admin/model-catalog"])
+async def test_no_route_deletes_a_catalog_model(host, path, row_id):
+    # Every role, so the refusal is the missing route and not a group gate.
+    got = await _call(host, "DELETE", f"{path}/{row_id}", "both-token")
+    assert got.status_code in {404, 405}, got.text
+    assert service_writes == []
+
+
+async def test_updating_an_unknown_model_is_a_404(host):
+    got = await _call(host, "PUT", "/admin/model-catalog/nope", "admin-token", json={"label": "X"})
+    assert got.status_code == 404, got.text
+    assert service_writes == []

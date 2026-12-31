@@ -276,6 +276,20 @@ def test_build_types_are_readable_by_founders_and_writable_only_by_admins():
         assert permissions[write_op]["required_role"] == ["admin"]
 
 
+def test_the_model_catalog_cannot_be_hard_deleted():
+    """Core's delete would skip the guard on the selected model, and no plugin
+    code runs on that path. A model is retired with ``active=false``."""
+    raw = _raw()
+    table = next(t for t in raw["tables"] if t["name"] == "idea_scout_model_catalog")
+    assert table["permissions"]["delete"] == {"allowed": False}
+    assert "delete" not in table["plugin_service_access"]["operations"]
+    assert not [
+        r
+        for r in raw["api_routes"]
+        if r["table"] == "idea_scout_model_catalog" and r["method"] == "DELETE"
+    ]
+
+
 # ── Ingress (added once the apps existed — M5) ───────────────────────────────
 
 

@@ -84,7 +84,7 @@ require_admin = require_group("admin")
 _CORE_API_URL = os.environ.get("BIFFO_CORE_API_URL", "")
 _PLUGIN_NAME = "idea-scout"
 _CHAT_AGENTS_BASE = f"/api/v1/admin/plugins/{_PLUGIN_NAME}/chat-agents"
-# Core's own mount of the manifest-declared catalog CRUD, reached server-side as
+# Core's own mount of the manifest-declared catalog reads, reached server-side as
 # the calling admin (the same one-hop shape as the chat agents above).
 _CATALOG_BASE = f"/api/v1/plugins/{_PLUGIN_NAME}/idea_scout_model_catalog"
 
@@ -245,15 +245,6 @@ async def update_catalog_entry(
         await model_selection.update_entry(_admin_backend(admin), row_id, fields)
     except model_selection.ModelSelectionError as exc:
         raise _catalog_error(exc) from exc
-
-
-@app.delete("/model-catalog/{row_id}", status_code=204)
-async def delete_catalog_entry(row_id: str, admin: ForwardedUser = Depends(require_admin)) -> None:
-    try:
-        await model_selection.check_deletable(_admin_backend(admin), row_id)
-    except model_selection.ModelSelectionError as exc:
-        raise _catalog_error(exc) from exc
-    await _core_request("DELETE", f"{_CATALOG_BASE}/{row_id}", admin=admin)
 
 
 async def _refresh_ranking_definition() -> None:

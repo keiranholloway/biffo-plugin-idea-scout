@@ -615,10 +615,7 @@
           ]
         },
         "delete": {
-          "allowed": true,
-          "required_role": [
-            "admin"
-          ]
+          "allowed": false
         }
       },
       "plugin_service_access": {
@@ -714,13 +711,6 @@
       "table": "idea_scout_model_catalog",
       "operation": "read",
       "description": "Get a single model catalog entry."
-    },
-    {
-      "method": "DELETE",
-      "path": "/idea_scout_model_catalog/{id}",
-      "table": "idea_scout_model_catalog",
-      "operation": "delete",
-      "description": "Remove a model from the catalog (admin only). Prefer setting active=false: existing runs reference the model."
     }
   ],
   "event_subscriptions": [],

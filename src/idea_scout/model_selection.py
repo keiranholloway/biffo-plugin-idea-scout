@@ -280,14 +280,6 @@ async def update_entry(backend: CatalogBackend, row_id: str, fields: dict[str, A
     await backend.update_catalog(row_id, fields)
 
 
-async def check_deletable(backend: CatalogBackend, row_id: str) -> None:
-    _, is_selected = await _catalog_row(backend, row_id)
-    if is_selected:
-        raise ModelSelectionError(
-            "This is the selected model. Choose another in the Agents dropdown first."
-        )
-
-
 async def describe(backend: ModelBackend) -> dict[str, Any]:
     """``GET /model``: the selection, the options, and each agent's models."""
     rows = await backend.list_catalog()
