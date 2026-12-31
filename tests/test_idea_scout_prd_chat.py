@@ -144,8 +144,7 @@ def test_turn_16_is_409(client, core, candidate_id):
 
 def test_send_while_drafting_is_409(client, core, candidate_id):
     pid = client.post(f"/candidates/{candidate_id}/prd").json()["id"]
-    owner, prd = core.prds[0]
-    core.prds[0] = (owner, replace(prd, status="drafting"))
+    client.post(f"/prds/{pid}/draft")  # the writer run is still in flight
     resp = client.post(f"/prds/{pid}/messages", json={"message": "hi"})
     assert resp.status_code == 409
     assert len(core.chat_turns) == 1

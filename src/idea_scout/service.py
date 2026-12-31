@@ -863,8 +863,7 @@ class IdeaScoutService:
 
     async def get_prd_by_id(self, *, owner_sub: str, prd_id: str) -> PrdRecord:
         """A PRD by its own id, collecting a finished draft run first."""
-        prd = await self._load_owned_prd(owner_sub=owner_sub, prd_id=prd_id)
-        return await self._collect_draft(prd)
+        return await self._load_owned_prd(owner_sub=owner_sub, prd_id=prd_id)
 
     #: Shown when the writer run was never claimed by a runtime.
     DRAFT_NEVER_STARTED_REASON = (
@@ -911,7 +910,6 @@ class IdeaScoutService:
     async def draft_prd(self, *, owner_sub: str, prd_id: str) -> PrdRecord:
         """Request an async compile of the interview into a structured PRD."""
         prd = await self._load_owned_prd(owner_sub=owner_sub, prd_id=prd_id)
-        prd = await self._collect_draft(prd)
         if prd.status == "drafting":
             raise PrdDraftingError(prd_id)
         assert prd.thread_id is not None
@@ -960,7 +958,6 @@ class IdeaScoutService:
     async def finalise_prd(self, *, owner_sub: str, prd_id: str) -> PrdRecord:
         """``draft`` -> ``final``; any other status is a conflict."""
         prd = await self._load_owned_prd(owner_sub=owner_sub, prd_id=prd_id)
-        prd = await self._collect_draft(prd)
         if prd.status != "draft":
             raise PrdStateError(prd_id, prd.status, "draft")
         await self._core.update_prd(prd_id=prd.id, status="final")
@@ -998,8 +995,10 @@ class IdeaScoutService:
                 run_id=candidate.run_id,
                 thread_id=str(uuid.uuid4()),
             )
-        elif prd.turn_count > 0 or prd.thread_id is None:
-            return await self._collect_draft(prd)
+        else:
+            prd = await self._collect_draft(prd)
+            if prd.turn_count > 0 or prd.thread_id is None:
+                return prd
         run = await self._load_owned(owner_sub=owner_sub, run_id=candidate.run_id)
         research = await self.get_research(owner_sub=owner_sub, run_id=run.id)
         linked = await self._linked_ideation(owner_sub=owner_sub, candidate_id=candidate.id)
@@ -1035,11 +1034,14 @@ class IdeaScoutService:
 
     async def _load_owned_prd(self, *, owner_sub: str, prd_id: str) -> PrdRecord:
         """A PRD this founder owns, or :class:`PrdNotFoundError`. The check goes
-        through the PRD row itself: Core 404s another owner's row."""
+        through the PRD row itself: Core 404s another owner's row.
+
+        A finished draft run is collected here, so no by-id route can act on a
+        stale ``drafting`` status."""
         prd = await self._core.get_prd(owner_sub=owner_sub, prd_id=prd_id)
         if prd is None or prd.deleted or prd.thread_id is None:
             raise PrdNotFoundError(prd_id)
-        return prd
+        return await self._collect_draft(prd)
 
     async def send_prd_message(
         self, *, owner_sub: str, prd_id: str, message: str
