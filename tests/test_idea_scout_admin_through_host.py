@@ -134,7 +134,8 @@ def host(tmp_path, monkeypatch) -> Any:
             return httpx.Response(
                 200,
                 json=[
-                    r
+                    # As Core's summaries: no causation chain.
+                    {k: v for k, v in r.items() if k != "causation_id"}
                     for r in agent_runs
                     if r["agent_name"] == params["agent_name"]
                     and params.get("status") in (None, r["status"])
@@ -212,7 +213,7 @@ async def test_only_a_running_scout_blocks_a_model_change(host, run):
 
 
 def _finished(
-    agent_name: str, *, chain: str = "c1", status: str = "completed", minutes_ago: int = 1
+    agent_name: str, *, status: str = "completed", chain: str = "chain-1", minutes_ago: float = 0.1
 ) -> dict[str, Any]:
     at = (datetime.now(UTC) - timedelta(minutes=minutes_ago)).isoformat()
     return {
@@ -226,14 +227,18 @@ def _finished(
     }
 
 
-def _research(*statuses: str, minutes_ago: int = 1) -> None:
+def _research(*statuses: str, minutes_ago: float = 0.1) -> None:
     for agent_name, status in zip(RESEARCH_AGENT_NAMES, statuses, strict=False):
         agent_runs.append(_finished(agent_name, status=status, minutes_ago=minutes_ago))
 
 
 @pytest.mark.parametrize(
     "statuses",
-    [("completed", "completed", "completed"), ("failed", "completed", "completed")],
+    [
+        ("completed", "completed", "completed"),
+        ("failed", "completed", "completed"),
+        ("completed", "failed", "failed"),
+    ],
 )
 @pytest.mark.parametrize("other_chain_ranked", [False, True])
 async def test_the_model_cannot_be_changed_between_research_and_ranking(
@@ -241,17 +246,20 @@ async def test_the_model_cannot_be_changed_between_research_and_ranking(
 ):
     _research(*statuses)
     if other_chain_ranked:
-        agent_runs.append(_finished(SYNTHESIS_AGENT_NAME, chain="c2"))
+        # Another scout's ranking does not release this chain.
+        agent_runs.append(_finished(SYNTHESIS_AGENT_NAME, chain="chain-2"))
 
     put = await _switch_model(host)
 
     assert put.status_code == 409, put.text
+    assert "scout is in progress" in put.json()["detail"]
     assert service_writes == []
 
 
-@pytest.mark.parametrize("siblings_age", [16, 30])
-async def test_the_grace_period_runs_from_the_last_research_to_finish(host, siblings_age):
-    _research("completed", "completed", minutes_ago=siblings_age)
+@pytest.mark.parametrize("siblings", [("completed", "completed"), ("completed", "failed")])
+@pytest.mark.parametrize("siblings_age", [16, 20, 30])
+async def test_the_grace_period_runs_from_the_last_research_to_finish(host, siblings, siblings_age):
+    _research(*siblings, minutes_ago=siblings_age)
     agent_runs.append(_finished(RESEARCH_AGENT_NAMES[2], status="failed"))
 
     put = await _switch_model(host)
@@ -270,18 +278,38 @@ async def test_research_with_no_completion_time_does_not_block_a_model_change(ho
     assert put.status_code == 200, put.text
 
 
-async def test_a_ranked_scout_does_not_block_a_model_change(host):
+@pytest.mark.parametrize("status", ["completed", "failed"])
+async def test_a_finished_ranking_run_releases_its_chain(host, status):
     _research("completed", "completed", "completed")
-    agent_runs.append(_finished(SYNTHESIS_AGENT_NAME))
+    agent_runs.append(_finished(SYNTHESIS_AGENT_NAME, status=status))
 
     put = await _switch_model(host)
 
     assert put.status_code == 200, put.text
 
 
+async def test_a_ranking_run_created_after_the_active_reads_still_blocks(host, monkeypatch):
+    _research("completed", "completed", "completed")
+    agent_runs.append(_finished(SYNTHESIS_AGENT_NAME, status="pending"))
+    real = admin_app._core_request
+
+    async def not_yet_active(method, path, **kwargs):
+        if (kwargs.get("params") or {}).get("status") in ("pending", "running"):
+            return []
+        return await real(method, path, **kwargs)
+
+    monkeypatch.setattr(admin_app, "_core_request", not_yet_active)
+
+    put = await _switch_model(host)
+
+    assert put.status_code == 409, put.text
+    assert service_writes == []
+
+
 @pytest.mark.parametrize(
     ("statuses", "minutes_ago"),
     [
+        (("completed", "completed", "completed"), 11),  # just past the time limit
         (("completed", "completed", "completed"), 60),  # abandoned: never ranked
         (("failed", "failed", "failed"), 1),  # nothing to rank
         (("completed", "completed"), 1),  # an incomplete set is never ranked

@@ -98,8 +98,9 @@ _SCOUT_AGENT_NAMES = (*RESEARCH_AGENT_NAMES, SYNTHESIS_AGENT_NAME, CANDIDATE_WRI
 _ACTIVE_RUN_STATUSES = ("pending", "running")
 _FINISHED_RUN_STATUSES = ("completed", "failed")
 #: How long finished research may wait for its ranking run before the scout is
-#: treated as abandoned, so that it cannot block model changes for good.
-_RANKING_GRACE = timedelta(minutes=15)
+#: treated as abandoned, so that it cannot block model changes for good. Core
+#: creates the ranking run within moments; past this the handoff has failed.
+_RANKING_GRACE = timedelta(minutes=10)
 #: The largest page Core's agent-run list returns (newest first).
 _AGENT_RUNS_PAGE = 200
 
@@ -325,8 +326,8 @@ async def _awaiting_ranking(admin: ForwardedUser) -> bool:
     """Whether a scout's research has just finished and has no ranking run yet.
 
     A scout counts when all its research runs have finished, at least one
-    successfully, the last of them within ``_RANKING_GRACE``, and no synthesis
-    run shares its chain.
+    successfully, the last of them within ``_RANKING_GRACE``, and no finished
+    synthesis run shares its chain.
     """
     cutoff = datetime.now(UTC) - _RANKING_GRACE
     recent: list[tuple[str, str, dict[str, Any]]] = []
@@ -355,6 +356,10 @@ async def _awaiting_ranking(admin: ForwardedUser) -> bool:
     if not unranked:
         return False
     for run in await _agent_runs(admin, SYNTHESIS_AGENT_NAME):
+        # A still-active ranking run does not release its chain: it may have been
+        # created after the active-run reads.
+        if run["status"] in _ACTIVE_RUN_STATUSES:
+            continue
         if _is_since(run.get("created_at"), cutoff):
             unranked.discard(await _chain_of(admin, run))
     return bool(unranked)
@@ -371,6 +376,7 @@ async def _scout_in_progress(admin: ForwardedUser) -> bool:
         for run_status in _ACTIVE_RUN_STATUSES:
             if await _agent_runs(admin, agent_name, run_status):
                 return True
+    # Read after the active runs, so research that finished meanwhile is seen.
     return await _awaiting_ranking(admin)
 
 
