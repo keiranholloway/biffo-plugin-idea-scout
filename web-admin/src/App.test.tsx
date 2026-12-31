@@ -4,7 +4,7 @@
  * M2 adds three features:
  * - Tab switching: each tab pane renders its content
  * - Agents tab: edit admin-configured prompts for five agent roles
- * - Models tab: CRUD the model catalog of base ids
+ * - Models tab: add, edit and deactivate catalog models (no delete)
  */
 import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
@@ -26,7 +26,6 @@ const deleteChatAgent = vi.fn()
 const listModelCatalog = vi.fn()
 const createModelCatalogEntry = vi.fn()
 const updateModelCatalogEntry = vi.fn()
-const deleteModelCatalogEntry = vi.fn()
 const getModelSelection = vi.fn()
 const setModelSelection = vi.fn()
 
@@ -63,7 +62,6 @@ vi.mock('./lib/api', async (importOriginal) => {
       listModelCatalog,
       createModelCatalogEntry,
       updateModelCatalogEntry,
-      deleteModelCatalogEntry,
       getModelSelection,
       setModelSelection,
       }
@@ -231,7 +229,6 @@ describe('Idea Scout admin panel', () => {
     setModelSelection.mockReset()
     createModelCatalogEntry.mockReset().mockResolvedValue(MODEL_WEB_CAPABLE)
     updateModelCatalogEntry.mockReset().mockResolvedValue(MODEL_WEB_CAPABLE)
-    deleteModelCatalogEntry.mockReset()
   })
 
   describe('Business Models tab', () => {
@@ -562,6 +559,16 @@ describe('Idea Scout admin panel', () => {
   })
 
   describe('Models tab', () => {
+    it('offers no way to delete a model', async () => {
+      const user = userEvent.setup()
+      render(<App />)
+
+      await user.click(await screen.findByRole('tab', { name: /^Models$/i }))
+
+      expect(await screen.findAllByRole('button', { name: 'Edit' })).toHaveLength(2)
+      expect(screen.queryByRole('button', { name: /delete/i })).toBeNull()
+    })
+
     it('lists the catalog models', async () => {
       const user = userEvent.setup()
       render(<App />)

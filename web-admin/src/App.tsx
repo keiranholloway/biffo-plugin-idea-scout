@@ -43,7 +43,7 @@ function errorText(e: unknown): string {
  * Idea Scout's admin surface with three tabs:
  * - Build Types: the categories a founder picks from
  * - Agents: the one model every agent runs on, and admin-editable prompts
- * - Models: CRUD for the catalog of base models the dropdown offers
+ * - Models: add, edit and deactivate the base models the dropdown offers (no delete)
  */
 export default function App() {
   // Created once and never rebuilt: `getFreshIdToken` is a stable module-level
@@ -404,20 +404,6 @@ export default function App() {
     }
   }
 
-  async function deleteModel(entryId: string) {
-    setBusy(true)
-    // A previous action's failure must not linger over a new attempt.
-    succeeded('action')
-    try {
-      await api.deleteModelCatalogEntry(entryId)
-      await refreshModels()
-    } catch (err) {
-      failed('action', `Failed to delete model: ${errorText(err)}`)
-    } finally {
-      setBusy(false)
-    }
-  }
-
   if (signedIn === false) {
     return (
       <main className="page">
@@ -619,7 +605,7 @@ export default function App() {
                 (<code>:online</code>) is decided per agent in code.
               </p>
               <ModelCatalogForm onSubmit={createModel} />
-              <ModelCatalogList entries={models} onUpdate={updateModel} onDelete={deleteModel} />
+              <ModelCatalogList entries={models} onUpdate={updateModel} />
             </section>
           )}
         </>

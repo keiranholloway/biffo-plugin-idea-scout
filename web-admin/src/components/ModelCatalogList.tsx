@@ -1,20 +1,17 @@
 import { useState } from 'react'
 import { statusBadgeClass, statusLabel } from '@biffo/design-tokens/status.mjs'
 import { isBaseModelId, type ModelCatalogEntry } from '../lib/api'
-import { ConfirmDelete } from './ConfirmDelete'
 
 interface ModelCatalogListProps {
   entries: ModelCatalogEntry[]
   onUpdate: (entryId: string, updates: Partial<ModelCatalogEntry>) => void
-  onDelete: (entryId: string) => void
 }
 
 const EDITABLE_FIELDS = ['model_id', 'label', 'active'] as const
 
-export function ModelCatalogList({ entries, onUpdate, onDelete }: ModelCatalogListProps) {
+export function ModelCatalogList({ entries, onUpdate }: ModelCatalogListProps) {
   const [editingId, setEditingId] = useState<string | null>(null)
   const [editForm, setEditForm] = useState<Partial<ModelCatalogEntry>>({})
-  const [confirmingId, setConfirmingId] = useState<string | null>(null)
   const [idError, setIdError] = useState<string | null>(null)
 
   function handleEdit(entry: ModelCatalogEntry) {
@@ -145,20 +142,6 @@ export function ModelCatalogList({ entries, onUpdate, onDelete }: ModelCatalogLi
               <button onClick={() => handleEdit(entry)} className="admin-btn-secondary">
                 Edit
               </button>
-              {confirmingId === entry.id ? (
-                <ConfirmDelete
-                  prompt="Delete this model?"
-                  onConfirm={() => {
-                    setConfirmingId(null)
-                    onDelete(entry.id)
-                  }}
-                  onCancel={() => setConfirmingId(null)}
-                />
-              ) : (
-                <button onClick={() => setConfirmingId(entry.id)} className="biffo-btn-delete">
-                  Delete
-                </button>
-              )}
             </div>
           </div>
         ),
