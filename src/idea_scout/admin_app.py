@@ -62,7 +62,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from idea_scout import model_selection, startup_reconcile
-from idea_scout.adapter import CoreHttpError
+from idea_scout.adapter import _OWN_MODEL_CATALOG, CoreHttpError
 from idea_scout.definitions import (
     CANDIDATE_WRITER_AGENT_NAME,
     COMMUNITY_AGENT_NAME,
@@ -191,9 +191,69 @@ def _admin_backend(admin: ForwardedUser) -> model_selection.ModelBackend:
     async def request(method: str, path: str, json: dict[str, Any] | None = None) -> Any:
         return await _core_request(method, path, admin=admin, json=json)
 
+    async def write_catalog(method: str, path: str, json: dict[str, Any]) -> Any:
+        # Core validates no model id, so it serves the catalog's create and update
+        # to this plugin's service principal only. Core must first accept the
+        # caller as an admin: the chat-agents list is admin-only.
+        await request("GET", _CHAT_AGENTS_BASE)
+        try:
+            return await CoreTransport(founder_token="").request(method, path, json=json)
+        except CoreHttpError as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+
     return model_selection.RequestBackend(
-        request, catalog_path=_CATALOG_BASE, agents_path=_CHAT_AGENTS_BASE
+        request,
+        catalog_path=_CATALOG_BASE,
+        agents_path=_CHAT_AGENTS_BASE,
+        catalog_write=write_catalog,
+        catalog_write_path=_OWN_MODEL_CATALOG,
     )
+
+
+def _catalog_error(exc: model_selection.ModelSelectionError) -> HTTPException:
+    missing = isinstance(exc, model_selection.CatalogRowNotFoundError)
+    return HTTPException(status_code=404 if missing else 422, detail=str(exc))
+
+
+class CatalogEntryBody(BaseModel):
+    model_id: str | None = None
+    label: str | None = None
+    active: bool | None = None
+    is_default: bool | None = None
+    web_capable: bool | None = None
+
+
+@app.post("/model-catalog", status_code=201)
+async def create_catalog_entry(
+    body: CatalogEntryBody, admin: ForwardedUser = Depends(require_admin)
+) -> None:
+    fields = body.model_dump(exclude_none=True)
+    if not fields.get("label"):
+        raise HTTPException(status_code=422, detail="A label is required.")
+    try:
+        await model_selection.create_entry(_admin_backend(admin), fields)
+    except model_selection.ModelSelectionError as exc:
+        raise _catalog_error(exc) from exc
+
+
+@app.put("/model-catalog/{row_id}", status_code=204)
+async def update_catalog_entry(
+    row_id: str, body: CatalogEntryBody, admin: ForwardedUser = Depends(require_admin)
+) -> None:
+    fields = body.model_dump(exclude_none=True)
+    try:
+        await model_selection.update_entry(_admin_backend(admin), row_id, fields)
+    except model_selection.ModelSelectionError as exc:
+        raise _catalog_error(exc) from exc
+
+
+@app.delete("/model-catalog/{row_id}", status_code=204)
+async def delete_catalog_entry(row_id: str, admin: ForwardedUser = Depends(require_admin)) -> None:
+    try:
+        await model_selection.check_deletable(_admin_backend(admin), row_id)
+    except model_selection.ModelSelectionError as exc:
+        raise _catalog_error(exc) from exc
+    await _core_request("DELETE", f"{_CATALOG_BASE}/{row_id}", admin=admin)
 
 
 async def _refresh_ranking_definition() -> None:

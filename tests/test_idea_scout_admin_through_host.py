@@ -20,6 +20,7 @@ from plugin_host.app import build_plugin_host
 from plugin_host.mount import GateError
 
 from idea_scout import admin_app
+from idea_scout.adapter import CoreHttpError
 from idea_scout.definitions import ALL_AGENT_NAMES, CURATED_MODELS
 from idea_scout.manifest import MANIFEST_PATH
 
@@ -62,6 +63,9 @@ async def _send_to_core(
     return 200, json.dumps(payload).encode(), "application/json"
 
 
+service_writes: list[tuple[str, str, Any]] = []
+
+
 @pytest.fixture
 def host(tmp_path, monkeypatch) -> Any:
     plugin_dir = tmp_path / "idea-scout"
@@ -79,6 +83,20 @@ def host(tmp_path, monkeypatch) -> Any:
         return None
 
     monkeypatch.setattr(admin_app, "_refresh_ranking_definition", no_refresh)
+
+    service_writes.clear()
+
+    class ServiceTransport:
+        """The plugin's own service principal, which has no user token."""
+
+        def __init__(self, *, founder_token: str) -> None:
+            assert founder_token == ""
+
+        async def request(self, method: str, path: str, *, json: Any = None) -> Any:
+            service_writes.append((method, path, json))
+            return {}
+
+    monkeypatch.setattr(admin_app, "CoreTransport", ServiceTransport)
 
     real_client = httpx.AsyncClient
     via_host = real_client(transport=httpx.ASGITransport(app=host), base_url="http://host")
@@ -129,3 +147,78 @@ async def test_an_admin_who_is_not_a_founder_can_read_and_set_the_model(host):
 async def test_table_reads_admit_admins_and_founders_only(host, path, token, status):
     got = await _call(host, "GET", path, token)
     assert got.status_code == status, got.text
+
+
+_OWN = "/api/v1/internal/plugins/me/tables/idea_scout_model_catalog"
+
+
+@pytest.mark.parametrize(
+    ("method", "path"),
+    [("POST", "/idea_scout_model_catalog"), ("PUT", "/idea_scout_model_catalog/row-1")],
+)
+async def test_the_catalog_has_no_unvalidated_create_or_update_route(host, method, path):
+    got = await _call(host, method, path, "founder-token", json={"model_id": "x:online"})
+    assert got.status_code in {404, 405}, got.text
+
+
+@pytest.mark.parametrize(
+    ("method", "path", "body"),
+    [
+        ("POST", "", {"model_id": "x:online", "label": "X"}),
+        ("POST", "", {"model_id": "x/y", "label": "X", "is_default": True}),
+        ("PUT", "/row-1", {"model_id": "x:online"}),
+        ("PUT", "/row-1", {"is_default": True}),
+        ("PUT", "/row-0", {"is_default": False}),
+        ("PUT", "/row-0", {"active": False}),
+        ("PUT", "/row-0", {"model_id": "x/y"}),
+        ("DELETE", "/row-0", None),
+    ],
+)
+async def test_catalog_writes_that_are_refused_write_nothing(host, method, path, body):
+    got = await _call(host, method, f"/admin/model-catalog{path}", "admin-token", json=body)
+    assert got.status_code == 422, got.text
+    assert service_writes == []
+
+
+async def test_valid_catalog_writes_go_through_the_service_principal(host):
+    made = await _call(
+        host, "POST", "/admin/model-catalog", "admin-token", json={"model_id": "x/y", "label": "X"}
+    )
+    assert made.status_code == 201, made.text
+    edited = await _call(
+        host, "PUT", "/admin/model-catalog/row-1", "admin-token", json={"active": False}
+    )
+    assert edited.status_code == 204, edited.text
+
+    assert [(m, p) for m, p, _ in service_writes] == [("POST", _OWN), ("PUT", f"{_OWN}/row-1")]
+    assert service_writes[0][2] == {"model_id": "x/y", "label": "X", "is_default": False}
+    assert service_writes[1][2]["active"] is False
+
+
+@pytest.mark.parametrize(
+    ("method", "path", "body"),
+    [("POST", "", {"model_id": "x/y", "label": "X"}), ("PUT", "/row-1", {"active": False})],
+)
+async def test_a_failed_service_principal_catalog_write_is_a_502(
+    host, monkeypatch, method, path, body
+):
+    detail = f"{method} {_OWN}{path} -> 500: boom"
+
+    class FailingTransport:
+        def __init__(self, *, founder_token: str) -> None:
+            pass
+
+        async def request(self, method: str, path: str, *, json: Any = None) -> Any:
+            raise CoreHttpError(detail)
+
+    monkeypatch.setattr(admin_app, "CoreTransport", FailingTransport)
+
+    got = await _call(host, method, f"/admin/model-catalog{path}", "admin-token", json=body)
+
+    assert got.status_code == 502, got.text
+    assert got.json() == {"detail": detail}
+
+
+async def test_deleting_an_unselected_model_is_allowed_and_an_unknown_one_is_404(host):
+    gone = await _call(host, "DELETE", "/admin/model-catalog/nope", "admin-token")
+    assert gone.status_code == 404, gone.text

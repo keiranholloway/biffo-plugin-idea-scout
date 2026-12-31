@@ -110,7 +110,7 @@
           "name": "research_model",
           "type": "String(200)",
           "nullable": true,
-          "description": "The OpenRouter model slug the research agents ran on (e.g., 'anthropic/claude-opus:online'). NULL means the admin's configured model or built-in default was used — it is not missing data. Stored as the slug (not the catalog entry id) so the run remains explicable if the catalog entry is deleted."
+          "description": "The selected base model id the run used (e.g., 'anthropic/claude-opus-5.5'); it carries no ':online' suffix. NULL means the admin's configured model or built-in default was used — it is not missing data. Stored as the slug (not the catalog entry id) so the run remains explicable if the catalog entry is deleted."
         },
         {
           "name": "business_model",
@@ -556,7 +556,7 @@
           "name": "model_id",
           "type": "String(200)",
           "nullable": false,
-          "description": "OpenRouter slug for this model (e.g., 'anthropic/claude-opus:online')."
+          "description": "OpenRouter slug for this model (e.g., 'anthropic/claude-opus-5.5'). A base id: it cannot contain ':' (web search is decided per agent in code)."
         },
         {
           "name": "label",
@@ -714,20 +714,6 @@
       "table": "idea_scout_model_catalog",
       "operation": "read",
       "description": "Get a single model catalog entry."
-    },
-    {
-      "method": "POST",
-      "path": "/idea_scout_model_catalog",
-      "table": "idea_scout_model_catalog",
-      "operation": "create",
-      "description": "Add a model to the catalog (admin only)."
-    },
-    {
-      "method": "PUT",
-      "path": "/idea_scout_model_catalog/{id}",
-      "table": "idea_scout_model_catalog",
-      "operation": "update",
-      "description": "Update a model catalog entry — relabel, toggle active/is_default/web_capable (admin only)."
     },
     {
       "method": "DELETE",
