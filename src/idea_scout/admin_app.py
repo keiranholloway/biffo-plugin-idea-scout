@@ -325,22 +325,32 @@ async def _awaiting_ranking(admin: ForwardedUser) -> bool:
     """Whether a scout's research has just finished and has no ranking run yet.
 
     A scout counts when all its research runs have finished, at least one
-    successfully, within ``_RANKING_GRACE``, and no synthesis run shares its chain.
+    successfully, the last of them within ``_RANKING_GRACE``, and no synthesis
+    run shares its chain.
     """
     cutoff = datetime.now(UTC) - _RANKING_GRACE
-    agents: dict[str, set[str]] = {}
-    succeeded: set[str] = set()
+    recent: list[tuple[str, str, dict[str, Any]]] = []
+    older: list[tuple[str, str, dict[str, Any]]] = []
     for agent_name in RESEARCH_AGENT_NAMES:
         for run_status in _FINISHED_RUN_STATUSES:
             for run in await _agent_runs(admin, agent_name, run_status):
-                if not _is_since(run.get("completed_at"), cutoff):
-                    continue
-                chain = await _chain_of(admin, run)
-                if chain is None:
-                    continue
-                agents.setdefault(chain, set()).add(agent_name)
-                if run_status == "completed":
-                    succeeded.add(chain)
+                group = recent if _is_since(run.get("completed_at"), cutoff) else older
+                group.append((agent_name, run_status, run))
+    older.sort(key=lambda item: item[2].get("created_at") or "", reverse=True)
+    agents: dict[str, set[str]] = {}
+    succeeded: set[str] = set()
+    # The recent runs name the chains that count; older runs only complete them.
+    for is_recent, group in ((True, recent), (False, older)):
+        for agent_name, run_status, run in group:
+            # Each chain read is a call to Core: skip runs no chain is missing.
+            if not is_recent and all(agent_name in names for names in agents.values()):
+                continue
+            chain = await _chain_of(admin, run)
+            if chain is None or not (is_recent or chain in agents):
+                continue
+            agents.setdefault(chain, set()).add(agent_name)
+            if run_status == "completed":
+                succeeded.add(chain)
     unranked = {c for c in succeeded if len(agents[c]) == len(RESEARCH_AGENT_NAMES)}
     if not unranked:
         return False

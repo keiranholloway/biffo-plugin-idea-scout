@@ -249,6 +249,27 @@ async def test_the_model_cannot_be_changed_between_research_and_ranking(
     assert service_writes == []
 
 
+@pytest.mark.parametrize("siblings_age", [16, 30])
+async def test_the_grace_period_runs_from_the_last_research_to_finish(host, siblings_age):
+    _research("completed", "completed", minutes_ago=siblings_age)
+    agent_runs.append(_finished(RESEARCH_AGENT_NAMES[2], status="failed"))
+
+    put = await _switch_model(host)
+
+    assert put.status_code == 409, put.text
+    assert service_writes == []
+
+
+async def test_research_with_no_completion_time_does_not_block_a_model_change(host):
+    _research("completed", "completed", "completed")
+    for run in agent_runs:
+        run["completed_at"] = None
+
+    put = await _switch_model(host)
+
+    assert put.status_code == 200, put.text
+
+
 async def test_a_ranked_scout_does_not_block_a_model_change(host):
     _research("completed", "completed", "completed")
     agent_runs.append(_finished(SYNTHESIS_AGENT_NAME))
