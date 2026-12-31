@@ -358,11 +358,20 @@ class IdeaScoutService:
         """The base model id every agent runs on: the catalog's single active
         base-id ``is_default`` row, else the built-in default. Never carries a
         ``:`` suffix — web search is decided per agent by ``effective_model``."""
+        defaults = await self._default_models()
+        return defaults[0] if defaults else DEFAULT_SELECTED_MODEL
+
+    async def _default_models(self) -> list[str]:
         entries = await self._core.list_model_catalog(active_only=True)
-        chosen = next(
-            (e for e in entries if e.is_default and e.active and ":" not in e.model_id), None
-        )
-        return chosen.model_id if chosen is not None else DEFAULT_SELECTED_MODEL
+        return [e.model_id for e in entries if e.is_default and e.active and ":" not in e.model_id]
+
+    async def _scout_model(self) -> str:
+        """:meth:`selected_model`, refused while ``PUT /model`` is changing it:
+        it marks the change with a second default row."""
+        defaults = await self._default_models()
+        if len(defaults) > 1:
+            raise ModelChangedError()
+        return defaults[0] if defaults else DEFAULT_SELECTED_MODEL
 
     # ── Starting a run ───────────────────────────────────────────────────────
 
@@ -420,7 +429,7 @@ class IdeaScoutService:
         # One model for every agent: the admin's selection, not the founder's.
         # The run records the base id; each agent's definition carries its own
         # effective id (``:online`` only on the research agents).
-        base_model = await self.selected_model()
+        base_model = await self._scout_model()
 
         profile = await self._core.get_user_profile(owner_sub=owner_sub)
         previously_suggested = await self._previously_suggested(owner_sub=owner_sub)
@@ -443,7 +452,7 @@ class IdeaScoutService:
         for agent_name in RESEARCH_AGENT_NAMES:
             # ``PUT /model`` refuses once it can see a research run, but not before.
             # Checked before the last request: an incomplete set is never ranked.
-            if agent_name == RESEARCH_AGENT_NAMES[-1] and await self.selected_model() != base_model:
+            if agent_name == RESEARCH_AGENT_NAMES[-1] and await self._scout_model() != base_model:
                 raise ModelChangedError()
             instructions, model = await self._resolve_agent(agent_name, base_model)
             run_id = await self._core.request_agent_run(

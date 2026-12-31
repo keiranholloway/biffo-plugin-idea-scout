@@ -394,20 +394,26 @@ async def set_model_selection(
     Refused while a scout is running: Core reads the synthesis model from the
     stored row when research finishes, so a switch would mix models in one run.
 
-    Checked again after the write, and undone if a scout started meanwhile.
+    The change is marked as in progress first, so no scout can start on it, then
+    checked again: a scout that started before the mark is visible by then, and
+    the change is abandoned before any agent row is written.
     """
     await _refuse_during_scout(admin)
     backend = _admin_backend(admin)
-    previous = model_selection.selected_base_model(await backend.list_catalog())
     try:
-        await model_selection.apply_selection(backend, body.model_id)
+        previous = await model_selection.begin_change(backend, body.model_id)
     except model_selection.ModelSelectionError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     try:
         await _refuse_during_scout(admin)
-    except HTTPException:
+    except Exception:
+        await model_selection.abandon_change(backend, previous)
+        raise
+    try:
+        await model_selection.apply_selection(backend, body.model_id)
+    except Exception:
+        # Restores the rows and removes the mark, which would block every scout.
         await model_selection.apply_selection(backend, previous)
-        await _refresh_ranking_definition()
         raise
     await _refresh_ranking_definition()
     return await model_selection.describe(backend)

@@ -207,21 +207,53 @@ async def _write_agents_at_startup(backend: StartupBackend, base: str) -> None:
             await backend.write_agent(name, {"system_prompt": DEFAULT_INSTRUCTIONS[name]})
 
 
-async def apply_selection(backend: ModelBackend, model_id: str) -> str:
-    """``PUT /model``: validate, make ``model_id`` the only default, write rows.
-
-    Nothing is written when validation fails.
-    """
+def _target_row(rows: list[dict[str, Any]], model_id: str) -> dict[str, Any]:
+    """The catalog row that selecting ``model_id`` would make the default."""
     try:
         validate_base_model(model_id)
     except InvalidBaseModelError as exc:
         raise ModelSelectionError(str(exc)) from exc
-    rows = await backend.list_catalog()
     target = next((r for r in selectable(rows) if r.get("model_id") == model_id), None)
     if target is None:
         raise ModelSelectionError(f"{model_id!r} is not an active model in the catalog.")
-    await _set_only_default(backend, rows, str(target["id"]))
+    return target
+
+
+async def begin_change(backend: CatalogBackend, model_id: str) -> str:
+    """Mark a change to ``model_id`` as in progress, and return the previous model.
+
+    The mark is a second default row, which ``start_run`` refuses to start on.
+    :func:`apply_selection` or :func:`abandon_change` removes it. Nothing is
+    written when validation fails.
+    """
+    rows = await backend.list_catalog()
+    target = _target_row(rows, model_id)
+    previous = selected_base_model(rows)
+    if model_id != previous:
+        if selected_row(rows) is None:
+            await backend.update_catalog(
+                str(_target_row(rows, previous)["id"]), {"is_default": True}
+            )
+        await backend.update_catalog(str(target["id"]), {"is_default": True})
+    return previous
+
+
+async def abandon_change(backend: CatalogBackend, previous: str) -> None:
+    """Remove the mark, writing no agent row."""
+    rows = await backend.list_catalog()
+    await _set_only_default(backend, rows, str(_target_row(rows, previous)["id"]))
+
+
+async def apply_selection(backend: ModelBackend, model_id: str) -> str:
+    """``PUT /model``: validate, write rows, make ``model_id`` the only default.
+
+    The default is written last, so the in-progress mark outlasts the row writes.
+    Nothing is written when validation fails.
+    """
+    rows = await backend.list_catalog()
+    target = _target_row(rows, model_id)
     await _write_agents(backend, model_id)
+    await _set_only_default(backend, rows, str(target["id"]))
     return model_id
 
 
