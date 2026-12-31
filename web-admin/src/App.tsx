@@ -354,6 +354,7 @@ export default function App() {
     try {
       // Create a stored copy of the built-in agent
       const payload = {
+        agent_key: agent.agent_key,
         agent_name: agent.agent_name,
         role: agent.role,
         system_prompt: agent.system_prompt,

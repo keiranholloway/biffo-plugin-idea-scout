@@ -556,6 +556,24 @@ describe('Idea Scout admin panel', () => {
         expect(call[0].system_prompt).not.toContain('Built-in prompt — stored row not found')
       })
     })
+
+    it("sends the built-in's agent_key when storing a copy", async () => {
+      listChatAgents.mockResolvedValue([])
+      vi.stubGlobal('confirm', () => true)
+
+      const user = userEvent.setup()
+      render(<App />)
+
+      await user.click(await screen.findByRole('tab', { name: /Agents/i }))
+      const [first] = await screen.findAllByRole('button', { name: /Store a copy to edit/i })
+      await user.click(first)
+
+      // Core's create schema requires agent_key; without it the request is a 422.
+      await waitFor(() => expect(createChatAgent).toHaveBeenCalledTimes(1))
+      expect(createChatAgent.mock.calls[0][0]).toMatchObject({
+        agent_key: BUILTIN_COMMUNITY_AGENT.agent_key,
+      })
+    })
   })
 
   describe('Models tab', () => {
