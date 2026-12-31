@@ -708,6 +708,10 @@ class IdeaScoutService:
         views = []
         requested = False
         research: list[dict[str, Any]] | None = None
+        # The model the run records and shows, not the dropdown's current one,
+        # which may have been switched mid-run. Runs from before the single
+        # model recorded a suffixed id, hence the split.
+        recorded = (run.research_model or "").split(":", 1)[0]
         for rank, idea in enumerate(ideas, start=1):
             chain = _writer_chain_id(run.chain_id, rank)
             existing = await self._core.find_chain_run(
@@ -719,7 +723,7 @@ class IdeaScoutService:
             if research is None:
                 research = await self.get_research(owner_sub=run.owner_sub, run_id=run.id)
             instructions, writer_model = await self._resolve_agent(
-                CANDIDATE_WRITER_AGENT_NAME, await self.selected_model()
+                CANDIDATE_WRITER_AGENT_NAME, recorded or await self.selected_model()
             )
             await self._core.request_agent_run(
                 agent_name=CANDIDATE_WRITER_AGENT_NAME,

@@ -9,8 +9,10 @@ from __future__ import annotations
 
 import asyncio
 import json
+from dataclasses import replace
 from typing import Any
 
+import pytest
 from fakes import FakeCoreGateway, findings_message
 
 from idea_scout import models as m
@@ -200,6 +202,44 @@ async def test_a_full_fan_in_at_realistic_input_size_yields_ranked_scored_candid
     assert sc1["viability"]["score"] == 4
     assert sc0["market_fit"]["score"] == 4
     assert sc0["summary"].endswith("is worth a look.")
+
+
+def _select(core: FakeCoreGateway, model_id: str) -> None:
+    core.model_catalog = [
+        m.ModelCatalogEntry(
+            id=model_id, model_id=model_id, label=model_id, active=True, is_default=True
+        )
+    ]
+
+
+@pytest.mark.parametrize(
+    ("recorded", "expected"),
+    [
+        ("vendor/model-a", "vendor/model-a"),
+        # A run from before the single model recorded the suffixed id.
+        ("vendor/model-a:online", "vendor/model-a"),
+        # Nothing recorded: the selected model is all there is.
+        (None, "vendor/model-b"),
+    ],
+)
+async def test_write_ups_use_the_runs_recorded_model_when_the_selection_changes_mid_run(
+    recorded: str | None, expected: str
+):
+    core = FakeCoreGateway()
+    _select(core, "vendor/model-a")
+    svc = _service(core)
+    run = await svc.start_run(owner_sub=OWNER, build_type="micro-saas", complexity=3)
+    assert run.research_model == "vendor/model-a"
+    core.runs[run.id] = replace(run, research_model=recorded)
+
+    _select(core, "vendor/model-b")  # the admin switches the dropdown
+    core.complete_all_research(run.id)
+    core.engine_fires_synthesis(run.id).complete(_ranking(5))
+    await svc.get_run(owner_sub=OWNER, run_id=run.id)  # -> synthesising
+    await svc.get_run(owner_sub=OWNER, run_id=run.id)  # fans out write-ups
+
+    writers = [r for r in core.requested if r["agent_name"] == CANDIDATE_WRITER_AGENT_NAME]
+    assert [w["definition"]["model"] for w in writers] == [expected] * 5
 
 
 async def test_the_ranking_is_not_complete_until_every_write_up_is_terminal():
