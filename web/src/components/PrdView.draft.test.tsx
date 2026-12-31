@@ -11,6 +11,7 @@ const DOC = {
   summary: 'A summary body.',
   problem: 'A problem body.',
   goals: ['Goal one'],
+  core_concepts: [{ name: 'Reminder', description: 'A nudge' }],
   user_stories: [
     { id: 'US-01', title: 'Quote', as_a: 'broker', i_want: 'quotes', so_that: 'I win' },
   ],
@@ -77,12 +78,56 @@ afterEach(() => {
   vi.useRealTimers()
 })
 
+// The panel's buttons stay disabled until the opening requests have finished.
+async function enabledButton(name: string): Promise<HTMLElement> {
+  const button = await screen.findByRole('button', { name })
+  await waitFor(() => expect(button).toBeEnabled())
+  return button
+}
+
+// Holds the response of one route until release() is called.
+function hold(suffix: string, body: unknown): () => void {
+  let release = () => {}
+  const gate = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  const next = handler
+  handler = (url, init) => (url.endsWith(suffix) ? gate.then(() => json(body)) : next(url, init))
+  return release
+}
+
 describe('PRD draft panel', () => {
+  it('no draft or finalise request while a chat reply is in flight', async () => {
+    mountWith([row('draft', { prd: DOC })])
+    await enabledButton('Update draft')
+    const release = hold('/prds/p1/messages', { ...row('draft'), max_turns: 15, reply: 'Noted' })
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'More' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    expect(screen.getByRole('button', { name: 'Update draft' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Mark final' })).toBeDisabled()
+    await act(async () => release())
+    expect(screen.getByRole('button', { name: 'Update draft' })).toBeEnabled()
+    expect(screen.getByRole('button', { name: 'Mark final' })).toBeEnabled()
+  })
+
+  it('no chat message while a draft request is in flight', async () => {
+    mountWith([row('interviewing')])
+    const update = await enabledButton('Update draft')
+    const release = hold('/prds/p1/draft', row('drafting'))
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'More' } })
+    fireEvent.click(update)
+    expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled()
+    fireEvent.keyDown(screen.getByRole('textbox'), { key: 'Enter', ctrlKey: true })
+    expect(calls.some((c) => c.url.endsWith('/prds/p1/messages'))).toBe(false)
+    await act(async () => release())
+    expect(screen.getByText(/Drafting the PRD/)).toBeInTheDocument()
+  })
+
   it('interviewing with no draft: Update draft, no Mark final or download', async () => {
     mountWith([row('interviewing')])
     await screen.findByText('Hello')
     expect(await screen.findByText(/No draft yet/)).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Update draft' })).toBeEnabled()
+    await enabledButton('Update draft')
     expect(screen.queryByRole('button', { name: 'Mark final' })).toBeNull()
     expect(screen.queryByRole('button', { name: 'Download markdown' })).toBeNull()
   })
@@ -90,17 +135,18 @@ describe('PRD draft panel', () => {
   it('draft: renders every section and offers Mark final, which calls finalise', async () => {
     mountWith([row('draft', { prd: DOC })])
     expect(await screen.findByText('A summary body.')).toBeInTheDocument()
-    for (const h of [
-      'Summary', 'Problem', 'Goals', 'Non-Goals', 'Personas', 'User Stories',
+    // Same headings, same order, as render_prd_markdown.
+    expect(screen.getAllByRole('heading', { level: 4 }).map((h) => h.textContent)).toEqual([
+      'Summary', 'Problem', 'Goals', 'Non-Goals', 'Personas', 'Core Concepts', 'User Stories',
       'Functional Requirements', 'UX Surfaces', 'Permissions', 'Data Model Alignment',
       'API Expectations', 'Events And Audit', 'Success Metrics', 'Edge Cases',
       'Open Questions', 'Sources',
     ])
-      expect(screen.getByRole('heading', { name: h })).toBeInTheDocument()
+    expect(screen.getByText('Reminder').closest('li')).toHaveTextContent('Reminder: A nudge')
     expect(screen.getByText(/US-01: Quote/)).toBeInTheDocument()
     expect(screen.getByText('FR-01')).toBeInTheDocument()
 
-    fireEvent.click(screen.getByRole('button', { name: 'Mark final' }))
+    fireEvent.click(await enabledButton('Mark final'))
     expect(await screen.findByText('This PRD is final.')).toBeInTheDocument()
     expect(calls.some((c) => c.url.endsWith('/prds/p1/finalise') && c.method === 'POST')).toBe(true)
     expect(screen.queryByRole('button', { name: 'Mark final' })).toBeNull()
@@ -114,9 +160,9 @@ describe('PRD draft panel', () => {
 
   it('Update draft requests a draft, then polls until it is a draft', async () => {
     mountWith([row('interviewing'), row('drafting'), row('draft', { prd: DOC })])
-    await screen.findByText(/No draft yet/)
+    const update = await enabledButton('Update draft')
     vi.useFakeTimers({ shouldAdvanceTime: true })
-    fireEvent.click(screen.getByRole('button', { name: 'Update draft' }))
+    fireEvent.click(update)
     await waitFor(() => expect(calls.some((c) => c.url.endsWith('/prds/p1/draft'))).toBe(true))
     await screen.findByRole('status')
     await act(async () => {
@@ -138,7 +184,7 @@ describe('PRD draft panel', () => {
     expect(await screen.findByText('The draft failed to compile.')).toBeInTheDocument()
     expect(screen.getByText('A summary body.')).toBeInTheDocument()
     expect(screen.getByText(/previous draft/)).toBeInTheDocument()
-    fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+    fireEvent.click(await enabledButton('Retry'))
     await waitFor(() => expect(calls.some((c) => c.url.endsWith('/prds/p1/draft'))).toBe(true))
   })
 
@@ -147,7 +193,7 @@ describe('PRD draft panel', () => {
     expect(await screen.findByText('Never started.')).toBeInTheDocument()
     expect(screen.queryByText('A summary body.')).toBeNull()
     expect(screen.queryByText(/previous draft/)).toBeNull()
-    expect(screen.getByRole('button', { name: 'Retry' })).toBeEnabled()
+    await enabledButton('Retry')
   })
 
   it('Download markdown fetches the .md route with the bearer token and saves it', async () => {
