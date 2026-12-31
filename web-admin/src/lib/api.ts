@@ -129,7 +129,7 @@ export function createApi(token: () => string | null | Promise<string | null>) {
     listChatAgents: () => request<ChatAgent[]>('GET', '/chat-agents', undefined, AGENTS_BASE),
     getBuiltinAgents: () =>
       request<{ agents: ChatAgent[] }>('GET', '/builtin-agents', undefined, AGENTS_BASE),
-    createChatAgent: (agent: Omit<ChatAgent, 'agent_key'>) =>
+    createChatAgent: (agent: ChatAgent) =>
       request<ChatAgent>('POST', '/chat-agents', agent, AGENTS_BASE),
     updateChatAgent: (agentKey: string, updates: Partial<ChatAgent>) =>
       request<ChatAgent>('PUT', `/chat-agents/${agentKey}`, updates, AGENTS_BASE),
