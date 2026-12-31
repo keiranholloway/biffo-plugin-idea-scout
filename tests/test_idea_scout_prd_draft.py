@@ -21,7 +21,7 @@ from idea_scout.definitions import (
     render_prd_markdown,
     seed_config_payloads,
 )
-from idea_scout.models import UserProfile
+from idea_scout.models import ModelCatalogEntry, UserProfile
 from idea_scout.service import IdeaScoutService
 
 OWNER = "founder-a"
@@ -146,6 +146,20 @@ def test_draft_requests_the_writer_run_and_goes_drafting(client, core, ids):
     assert core.candidates[0].title in payload["dossier"]
     assert any(m["content"] == "my answer" for m in payload["conversation"])
     assert payload["previous_draft"] is None
+
+
+def test_draft_runs_the_writer_on_the_selected_model(client, core, ids):
+    _, pid = ids
+    core.model_catalog = [
+        ModelCatalogEntry(id="c1", model_id="m/sel", label="M", active=True, is_default=True)
+    ]
+    core.configs[PRD_WRITER_AGENT_NAME]["model"] = "stored/other"
+
+    assert client.post(f"/prds/{pid}/draft").status_code == 200
+
+    req = core.requested[-1]
+    assert req["agent_name"] == PRD_WRITER_AGENT_NAME
+    assert req["definition"]["model"] == "m/sel"
 
 
 def test_draft_while_drafting_is_409(client, core, ids):
