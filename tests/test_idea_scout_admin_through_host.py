@@ -260,12 +260,35 @@ async def test_the_model_cannot_be_changed_between_research_and_ranking(
 @pytest.mark.parametrize("siblings_age", [16, 20, 30])
 async def test_the_grace_period_runs_from_the_last_research_to_finish(host, siblings, siblings_age):
     _research(*siblings, minutes_ago=siblings_age)
-    agent_runs.append(_finished(RESEARCH_AGENT_NAMES[2], status="failed"))
+    last = _finished(RESEARCH_AGENT_NAMES[2], status="failed")
+    # One start requests all three, however long each then takes.
+    agent_runs.append(last | {"created_at": agent_runs[0]["created_at"]})
 
     put = await _switch_model(host)
 
     assert put.status_code == 409, put.text
     assert service_writes == []
+
+
+async def test_a_partial_chain_does_not_read_every_older_run(host, monkeypatch):
+    for n in range(100):
+        for agent_name in RESEARCH_AGENT_NAMES:
+            agent_runs.append(_finished(agent_name, chain=f"old-{n}", minutes_ago=60 + n))
+    _research("completed", "completed", minutes_ago=1)
+    reads: list[str] = []
+    real = admin_app._core_request
+
+    async def counting(method, path, **kwargs):
+        if path.startswith(f"{_AGENT_RUNS}/"):
+            reads.append(path)
+        return await real(method, path, **kwargs)
+
+    monkeypatch.setattr(admin_app, "_core_request", counting)
+
+    put = await _switch_model(host)
+
+    assert put.status_code == 200, put.text
+    assert len(reads) == 2 * 2  # the two recent runs, for each of the two checks
 
 
 async def test_research_with_no_completion_time_does_not_block_a_model_change(host):
